@@ -1,8 +1,10 @@
 package com.ncmbreaker.ui.music;
 
+import com.ncmbreaker.DarkTheme;
 import com.ncmbreaker.audio.AudioResult;
 import com.ncmbreaker.download.DownloadManager.*;
 import com.ncmbreaker.netease.music.MusicModels.Song;
+import com.ncmbreaker.ui.UiIcons;
 import com.ncmbreaker.ui.UiStyle;
 import javax.swing.*;
 import javax.swing.table.AbstractTableModel;
@@ -28,13 +30,16 @@ final class IncrementalDownloadDialog extends JDialog {
     }
 
     private IncrementalDownloadDialog(Window owner, Comparison comparison, Supplier<Map<Long, Long>> sizes, DownloadSizePreview liveSizes) {
-        super(owner, "下载差异", ModalityType.APPLICATION_MODAL);
+        super(owner, "下载差异对比", ModalityType.APPLICATION_MODAL);
         var items = comparison.items();
         var checked = new boolean[items.size()];
         var summary = new JLabel();
-        var size = new JLabel(); size.setName("incremental.totalSize");
+        var size = new JLabel();
+        size.setName("incremental.totalSize");
+        size.setForeground(DarkTheme.MUTED);
+
         var model = new AbstractTableModel() {
-            private final String[] columns = {"下载", "歌曲", "歌手", "本地状态", "已有音质"};
+            private final String[] columns = {"", "歌曲", "歌手", "本地状态", "已有音质"};
             @Override public int getRowCount() { return items.size(); }
             @Override public int getColumnCount() { return columns.length; }
             @Override public String getColumnName(int column) { return columns[column]; }
@@ -43,74 +48,140 @@ final class IncrementalDownloadDialog extends JDialog {
             @Override public Object getValueAt(int row, int column) {
                 var item = items.get(row);
                 return switch (column) {
-                    case 0 -> checked[row]; case 1 -> item.song().title(); case 2 -> item.song().artistText();
+                    case 0 -> checked[row];
+                    case 1 -> item.song().title();
+                    case 2 -> item.song().artistText();
                     case 3 -> item.difference().toString();
-                    default -> item.file() == null ? "" : item.file().quality().toString();
+                    default -> item.file() == null ? "—" : item.file().quality().toString();
                 };
             }
             @Override public void setValueAt(Object value, int row, int column) {
-                if (column == 0 && value instanceof Boolean selected) { checked[row] = selected; fireTableCellUpdated(row, column); }
+                if (column == 0 && value instanceof Boolean selected) {
+                    checked[row] = selected;
+                    fireTableCellUpdated(row, column);
+                }
             }
         };
-        var root = new JPanel(new BorderLayout(0, 12)); root.setBorder(BorderFactory.createEmptyBorder(18, 20, 16, 20));
-        var top = new JPanel(new BorderLayout(12, 10));
+
+        var root = new JPanel(new BorderLayout(0, 12));
+        root.setBackground(DarkTheme.WINDOW);
+        root.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+
+        var top = new JPanel(new BorderLayout(12, 6));
+        top.setOpaque(false);
         var presets = new JComboBox<>(new String[]{"只补缺失文件", "补齐所选音质", "选择全部歌曲", "取消全部选择"});
-        presets.setName("incremental.mode"); UiStyle.comboBox(presets); presets.setPreferredSize(new Dimension(180, 36));
+        presets.setName("incremental.mode");
+        UiStyle.comboBox(presets);
+        presets.setPreferredSize(new Dimension(168, 34));
         Runnable apply = () -> {
             for (int i = 0; i < items.size(); i++) {
                 var difference = items.get(i).difference();
                 checked[i] = switch (presets.getSelectedIndex()) {
                     case 0 -> difference == Difference.NEW || difference == Difference.MISSING;
                     case 1 -> difference != Difference.PRESENT;
-                    case 2 -> true; default -> false;
+                    case 2 -> true;
+                    default -> false;
                 };
             }
             model.fireTableDataChanged();
         };
-        presets.addActionListener(event -> apply.run()); top.add(presets, BorderLayout.WEST);
-        summary.setForeground(UiStyle.muted());
-        top.add(summary, BorderLayout.CENTER); top.add(size, BorderLayout.SOUTH); root.add(top, BorderLayout.NORTH);
-        var table = new JTable(model); UiStyle.table(table, 44); table.setName("incremental.table");
-        int[] widths = {48, 160, 120, 126, 92};
+        presets.addActionListener(event -> apply.run());
+        top.add(presets, BorderLayout.WEST);
+        summary.setForeground(DarkTheme.MUTED);
+        top.add(summary, BorderLayout.CENTER);
+        top.add(size, BorderLayout.EAST);
+        root.add(top, BorderLayout.NORTH);
+
+        var table = new JTable(model);
+        UiStyle.table(table, 42);
+        table.setName("incremental.table");
+        int[] widths = {44, 210, 150, 126, 92};
         for (int i = 0; i < widths.length; i++) {
-            table.getColumnModel().getColumn(i).setMinWidth(widths[i]);
             table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         }
-        table.getColumnModel().getColumn(0).setMaxWidth(48);
-        var details = new JTextArea(3, 40); details.setEditable(false); details.setLineWrap(true); details.setWrapStyleWord(true);
-        details.setFont(UIManager.getFont("Label.font")); details.setOpaque(false);
+        table.getColumnModel().getColumn(0).setMaxWidth(44);
+        UiStyle.installHeaderCheckBox(table, 0,
+                () -> {
+                    for (boolean b : checked) if (!b) return false;
+                    return checked.length > 0;
+                },
+                () -> !items.isEmpty(),
+                () -> {
+                    boolean selectAll = false;
+                    for (boolean b : checked) if (!b) { selectAll = true; break; }
+                    for (int i = 0; i < checked.length; i++) checked[i] = selectAll;
+                    model.fireTableDataChanged();
+                });
+
+        var details = new JTextArea(2, 40);
+        details.setEditable(false);
+        details.setLineWrap(true);
+        details.setWrapStyleWord(true);
+        details.setFont(UIManager.getFont("Label.font").deriveFont(12f));
+        details.setForeground(DarkTheme.MUTED);
+        details.setOpaque(false);
+        details.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+
         table.getSelectionModel().addListSelectionListener(event -> {
-            int row = table.getSelectedRow(); if (row < 0) return;
+            int row = table.getSelectedRow();
+            if (row < 0) return;
             var item = items.get(row);
             details.setText(item.song().title() + " · " + item.song().artistText() + "\n"
-                    + (item.file() == null ? "尚无下载记录" : item.file().result().file().toString()));
+                    + (item.file() == null ? "本地尚无下载记录" : item.file().result().file().toString()));
             details.setCaretPosition(0);
         });
-        var current = new JPanel(new BorderLayout(0, 12));
-        current.add(UiStyle.scrollPane(table), BorderLayout.CENTER); current.add(details, BorderLayout.SOUTH);
+
+        var tableCard = UiStyle.card(new BorderLayout());
+        var scroll = UiStyle.scrollPane(table);
+        scroll.getViewport().setBackground(DarkTheme.SURFACE);
+        tableCard.add(scroll, BorderLayout.CENTER);
+        var detailsWrap = new JPanel(new BorderLayout());
+        detailsWrap.setOpaque(false);
+        detailsWrap.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, DarkTheme.BORDER_SUBTLE));
+        detailsWrap.add(details, BorderLayout.CENTER);
+        tableCard.add(detailsWrap, BorderLayout.SOUTH);
+
         if (!items.isEmpty()) table.setRowSelectionInterval(0, 0);
         if (!comparison.removed().isEmpty()) {
-            var tabs = new JTabbedPane(); tabs.addTab("当前歌曲（" + items.size() + "）", current);
-            var removed = new JList<>(comparison.removed().stream().map(song -> song.title() + " · " + song.artistText()).toArray(String[]::new));
+            var tabs = new JTabbedPane();
+            tabs.addTab("当前歌曲 (" + items.size() + ")", tableCard);
+            var removed = new JList<>(comparison.removed().stream()
+                    .map(song -> song.title() + " · " + song.artistText()).toArray(String[]::new));
             removed.setFixedCellHeight(36);
-            var panel = new JPanel(new BorderLayout(0, 8));
-            panel.add(new JLabel("本地文件保留"), BorderLayout.NORTH); panel.add(UiStyle.scrollPane(removed), BorderLayout.CENTER);
-            tabs.addTab("已移出歌单（" + comparison.removed().size() + "）", panel);
+            removed.setBackground(DarkTheme.SURFACE);
+            var panel = UiStyle.card(new BorderLayout(0, 8));
+            panel.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+            var retainedHint = new JLabel("以下歌曲已从原歌单移出，本地文件将予以保留：");
+            retainedHint.setForeground(DarkTheme.MUTED);
+            panel.add(retainedHint, BorderLayout.NORTH);
+            panel.add(UiStyle.scrollPane(removed), BorderLayout.CENTER);
+            tabs.addTab("已移出歌单 (" + comparison.removed().size() + ")", panel);
             root.add(tabs, BorderLayout.CENTER);
-        } else root.add(current, BorderLayout.CENTER);
+        } else {
+            root.add(tableCard, BorderLayout.CENTER);
+        }
+
         var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        var cancel = UiStyle.button("返回设置"); cancel.addActionListener(event -> dispose());
-        var download = UiStyle.button("下载所选"); download.setName("incremental.start");
+        actions.setOpaque(false);
+        var cancel = UiStyle.button("返回设置");
+        cancel.addActionListener(event -> dispose());
+        var download = UiStyle.primaryButton("下载所选", UiIcons.download());
+        download.setName("incremental.start");
         download.addActionListener(event -> {
             if (table.isEditing()) table.getCellEditor().stopCellEditing();
-            var songs = new ArrayList<Song>(); var existing = new HashMap<Long, AudioResult>();
+            var songs = new ArrayList<Song>();
+            var existing = new HashMap<Long, AudioResult>();
             for (int i = 0; i < items.size(); i++) {
                 var item = items.get(i);
                 if (checked[i]) songs.add(item.song());
-                else if (item.difference() == Difference.PRESENT && item.file() != null) existing.put(item.song().id(), item.file().result());
+                else if (item.difference() == Difference.PRESENT && item.file() != null) {
+                    existing.put(item.song().id(), item.file().result());
+                }
             }
-            selection = new Selection(List.copyOf(songs), Map.copyOf(existing)); dispose();
+            selection = new Selection(List.copyOf(songs), Map.copyOf(existing));
+            dispose();
         });
+
         Runnable updateSize = () -> {
             var selectedSongs = new ArrayList<Song>();
             for (int i = 0; i < items.size(); i++) if (checked[i]) selectedSongs.add(items.get(i).song());
@@ -118,11 +189,13 @@ final class IncrementalDownloadDialog extends JDialog {
             size.setToolTipText(size.getText());
         };
         model.addTableModelListener(event -> {
-            int count = 0; for (boolean value : checked) if (value) count++;
+            int count = 0;
+            for (boolean value : checked) if (value) count++;
             long existing = items.stream().filter(item -> item.difference() == Difference.PRESENT).count();
-            summary.setText("已选 " + count + " / " + items.size() + " 首，已有所选音质 " + existing + " 首");
-            download.setText(count == 0 ? "使用已有文件" : "下载所选（" + count + "）");
+            summary.setText("已选 " + count + " / " + items.size() + " 首（已有匹配音质 " + existing + " 首）");
+            download.setText(count == 0 ? "使用已有文件" : "下载所选 (" + count + ")");
             download.setEnabled(count > 0 || existing > 0);
+            table.getTableHeader().repaint();
             updateSize.run();
         });
         if (liveSizes != null) {
@@ -131,9 +204,20 @@ final class IncrementalDownloadDialog extends JDialog {
                 @Override public void windowClosed(WindowEvent event) { liveSizes.removeChangeListener(updateSize); }
             });
         }
-        apply.run(); actions.add(cancel); actions.add(download); root.add(actions, BorderLayout.SOUTH);
-        setContentPane(root); setDefaultCloseOperation(DISPOSE_ON_CLOSE); getRootPane().setDefaultButton(download);
-        setMinimumSize(new Dimension(640, 400)); setSize(960, 560); setLocationRelativeTo(owner);
+        apply.run();
+        actions.add(cancel);
+        actions.add(download);
+        root.add(actions, BorderLayout.SOUTH);
+
+        setContentPane(root);
+        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        getRootPane().setDefaultButton(download);
+        getRootPane().registerKeyboardAction(event -> dispose(),
+                KeyStroke.getKeyStroke("ESCAPE"), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        setMinimumSize(new Dimension(640, 420));
+        setSize(880, 540);
+        setLocationRelativeTo(owner);
     }
+
     Selection selection() { return selection; }
 }

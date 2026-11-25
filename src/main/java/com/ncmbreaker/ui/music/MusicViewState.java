@@ -9,7 +9,7 @@ import java.util.List;
 record MusicViewState(PlaylistContent content, SearchResult search, MusicViewState returnSearch,
                       List<Long> selectedSongs, List<RowSorter.SortKey> sortKeys,
                       String filter, int scroll, long selectedCollection,
-                      String input, SearchType inputType, boolean keywordInput) {
+                      String input, SearchType inputType) {
     MusicViewState {
         selectedSongs = List.copyOf(selectedSongs);
         sortKeys = List.copyOf(sortKeys);

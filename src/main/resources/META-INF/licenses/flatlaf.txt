@@ -1,0 +1,4 @@
+FlatLaf 3.5.4
+Source: https://github.com/JFormDesigner/FlatLaf
+License: Apache License, Version 2.0
+The license text is included in apache-2.0.txt.

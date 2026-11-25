@@ -94,6 +94,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($modules)) {
             throw 'Unable to determine Java runtime modules.'
           }
+          # Share class constants in the runtime; compress the resulting files in the outer ZIP.
+          $jlinkOptions = '--strip-native-commands --strip-debug --no-man-pages --no-header-files --compress=1'
+          $jlinkOptions += ' --exclude-files glob:**/jvm.lib'
           jpackage `
             --type app-image `
             --dest .\build\package `
@@ -102,15 +105,25 @@ jobs:
             --main-jar ncm-breaker.jar `
             --main-class com.ncmbreaker.Main `
             --add-modules "$modules,jdk.crypto.ec" `
+            --jlink-options $jlinkOptions `
             --app-version $env:VERSION `
             --icon .\src\main\resources\ncm-breaker.ico
           if ($LASTEXITCODE -ne 0) {
             throw "jpackage failed with exit code $LASTEXITCODE."
           }
-          Compress-Archive `
-            -LiteralPath .\build\package\NcmBreaker `
-            -DestinationPath ".\release\NcmBreaker-$env:VERSION-windows-x86_64.zip" `
-            -CompressionLevel Optimal
+          # Store the embedded JAR entries so the outer ZIP can compress them together.
+          $embeddedJar = '.\build\package\NcmBreaker\app\ncm-breaker.jar'
+          $jarFiles = (New-Item -ItemType Directory -Path .\build\windows-jar).FullName
+          jar --extract --file $embeddedJar --dir $jarFiles
+          if ($LASTEXITCODE -ne 0) { throw "JAR extraction failed with exit code $LASTEXITCODE." }
+          jar --create --file $embeddedJar --no-compress `
+            --manifest "$jarFiles\META-INF\MANIFEST.MF" -C $jarFiles .
+          if ($LASTEXITCODE -ne 0) { throw "JAR rebuild failed with exit code $LASTEXITCODE." }
+          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -mm=Deflate -mx=9 `
+            ".\release\NcmBreaker-$env:VERSION-windows-x86_64.zip" .\build\package\NcmBreaker
+          if ($LASTEXITCODE -ne 0) {
+            throw "7-Zip failed with exit code $LASTEXITCODE."
+          }
           Copy-Item `
             -LiteralPath .\dist\ncm-breaker.jar `
             -Destination ".\release\NcmBreaker-$env:VERSION.jar"

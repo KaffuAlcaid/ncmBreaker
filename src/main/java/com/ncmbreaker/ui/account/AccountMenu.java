@@ -1,7 +1,9 @@
 package com.ncmbreaker.ui.account;
 
+import com.ncmbreaker.DarkTheme;
 import com.ncmbreaker.netease.auth.LoginSession;
 import com.ncmbreaker.netease.auth.MembershipService;
+import com.ncmbreaker.ui.UiIcons;
 import com.ncmbreaker.ui.UiStyle;
 import javax.swing.*;
 import java.awt.*;
@@ -17,27 +19,28 @@ public final class AccountMenu extends JButton implements AutoCloseable {
     private LoginSession session;
     private JDialog dialog;
     private JPopupMenu popup;
-    private final JLabel membershipLabel = new JLabel();
+    private final UiStyle.PillLabel membershipBadge = new UiStyle.PillLabel("", DarkTheme.PRIMARY_HOVER, DarkTheme.SELECTION);
     private final JLabel expirationLabel = new JLabel();
-    private final JMenuItem refreshMembership = new JMenuItem("刷新会员信息");
+    private final JMenuItem refreshMembership = new JMenuItem("刷新会员信息", UiIcons.refresh());
     private MembershipService.Info membership = MembershipService.Info.unknown();
     private SwingWorker<MembershipService.Info, Void> membershipWorker;
     private Consumer<LoginSession> sessionListener = value -> { };
     private boolean closed;
 
     public AccountMenu() {
-        super("登录账号");
+        super("扫码登录");
         UiStyle.button(this);
-        setIcon(new javax.swing.plaf.metal.MetalComboBoxIcon());
-        setHorizontalTextPosition(SwingConstants.LEFT);
-        setIconTextGap(12);
-        setFont(getFont().deriveFont(14f));
-        setPreferredSize(new Dimension(188, 40));
+        setIcon(UiIcons.user());
+        setHorizontalTextPosition(SwingConstants.RIGHT);
+        setIconTextGap(7);
+        setMargin(new Insets(5, 12, 5, 12));
         setName("account.menu");
         setToolTipText("登录网易云账号");
-        membershipLabel.setName("account.membership");
-        expirationLabel.setForeground(UiStyle.muted());
-        refreshMembership.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+
+        membershipBadge.setName("account.membership");
+        expirationLabel.setForeground(DarkTheme.MUTED);
+        expirationLabel.setFont(expirationLabel.getFont().deriveFont(12f));
+        refreshMembership.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 12));
         refreshMembership.addActionListener(event -> loadMembership());
         panel.setSessionListener(this::sessionChanged);
         addActionListener(event -> showAccount());
@@ -52,7 +55,15 @@ public final class AccountMenu extends JButton implements AutoCloseable {
         session = value;
         membership = MembershipService.Info.unknown();
         var account = value == null ? null : value.account();
-        setText(account == null ? "登录账号" : account.nickname());
+        if (account == null) {
+            setText("扫码登录");
+            setIcon(UiIcons.user());
+            setHorizontalTextPosition(SwingConstants.RIGHT);
+        } else {
+            setText(account.nickname());
+            setIcon(UiIcons.chevronDown());
+            setHorizontalTextPosition(SwingConstants.LEFT);
+        }
         updateMembership();
         sessionListener.accept(value);
         if (account != null && dialog != null) dialog.setVisible(false);
@@ -86,8 +97,8 @@ public final class AccountMenu extends JButton implements AutoCloseable {
 
     private void updateMembership() {
         boolean loading = membershipWorker != null;
-        var label = loading ? "正在读取会员信息" : membership.label();
-        membershipLabel.setText(label);
+        var label = loading ? "读取会员中…" : membership.label();
+        membershipBadge.setText(label);
         boolean showExpiration = !loading && membership.expiresAt() != null;
         expirationLabel.setVisible(showExpiration);
         expirationLabel.setText(showExpiration ? "有效期至 " + DateTimeFormatter.ofPattern("yyyy-MM-dd")
@@ -95,7 +106,7 @@ public final class AccountMenu extends JButton implements AutoCloseable {
         refreshMembership.setEnabled(!loading && session != null && !closed);
         var account = session == null ? null : session.account();
         setToolTipText(account == null ? "登录网易云账号" : panel.hasSaveWarning()
-                ? "登录状态未保存，下次启动需要重新扫码" : account.nickname() + "（账号 ID：" + account.userId() + "）：" + label);
+                ? "登录状态未保存，下次启动需要重新扫码" : account.nickname() + "（UID：" + account.userId() + "）· " + label);
         if (popup != null && popup.isVisible()) popup.pack();
     }
 
@@ -110,21 +121,36 @@ public final class AccountMenu extends JButton implements AutoCloseable {
         var identity = new JPanel();
         identity.setLayout(new BoxLayout(identity, BoxLayout.Y_AXIS));
         identity.setOpaque(false);
-        identity.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        identity.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+
         var name = new JLabel(account.nickname());
+        name.setFont(name.getFont().deriveFont(Font.BOLD, 14f));
         name.putClientProperty("html.disable", Boolean.TRUE);
-        var id = new JLabel("账号 ID：" + account.userId());
-        id.setForeground(UiStyle.muted());
         name.setAlignmentX(Component.LEFT_ALIGNMENT);
         identity.add(name);
-        for (var line : new JLabel[]{id, membershipLabel, expirationLabel}) {
-            line.setAlignmentX(Component.LEFT_ALIGNMENT);
-            line.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
-            identity.add(line);
+
+        var id = new JLabel("UID：" + account.userId());
+        id.setForeground(DarkTheme.MUTED);
+        id.setFont(id.getFont().deriveFont(12f));
+        id.setAlignmentX(Component.LEFT_ALIGNMENT);
+        id.setBorder(BorderFactory.createEmptyBorder(3, 0, 6, 0));
+        identity.add(id);
+
+        var badgeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        badgeRow.setOpaque(false);
+        badgeRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        badgeRow.add(membershipBadge);
+        identity.add(badgeRow);
+
+        if (expirationLabel.isVisible()) {
+            expirationLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+            expirationLabel.setBorder(BorderFactory.createEmptyBorder(5, 0, 0, 0));
+            identity.add(expirationLabel);
         }
         if (panel.hasSaveWarning()) {
             var warning = new JLabel("登录状态未保存，下次启动需要重新扫码");
-            warning.setForeground(UIManager.getColor("nimbusAlertYellow"));
+            warning.setForeground(DarkTheme.WARNING);
+            warning.setFont(warning.getFont().deriveFont(12f));
             warning.setAlignmentX(Component.LEFT_ALIGNMENT);
             warning.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
             identity.add(warning);
@@ -133,10 +159,11 @@ public final class AccountMenu extends JButton implements AutoCloseable {
         popup.addSeparator();
         popup.add(refreshMembership);
         var logout = new JMenuItem("退出登录");
-        logout.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        logout.setForeground(DarkTheme.DANGER);
+        logout.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 12));
         logout.addActionListener(event -> panel.logout());
         popup.add(logout);
-        popup.show(this, getWidth() - popup.getPreferredSize().width, getHeight() + 4);
+        popup.show(this, getWidth() - popup.getPreferredSize().width, getHeight() + 6);
     }
 
     public void showAccount() {
@@ -146,7 +173,7 @@ public final class AccountMenu extends JButton implements AutoCloseable {
             return;
         }
         if (dialog == null) {
-            dialog = new JDialog(SwingUtilities.getWindowAncestor(this), "网易云账号", Dialog.ModalityType.MODELESS);
+            dialog = new JDialog(SwingUtilities.getWindowAncestor(this), "扫码登录网易云账号", Dialog.ModalityType.MODELESS);
             dialog.setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
             dialog.setContentPane(panel);
             dialog.setResizable(false);
@@ -168,7 +195,8 @@ public final class AccountMenu extends JButton implements AutoCloseable {
         dialog.setVisible(false);
     }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         if (closed) return;
         closed = true;
         cancelMembership();

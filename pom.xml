@@ -36,6 +36,11 @@
             <artifactId>core</artifactId>
             <version>3.5.3</version>
         </dependency>
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.5.4</version>
+        </dependency>
     </dependencies>
     <build>
         <finalName>ncm-breaker</finalName>
@@ -122,6 +127,7 @@
                                         <exclude>META-INF/*.RSA</exclude>
                                         <exclude>module-info.class</exclude>
                                         <exclude>META-INF/versions/**/module-info.class</exclude>
+                                        <exclude>com/formdev/flatlaf/natives/flatlaf-windows-x86.dll</exclude>
                                     </excludes>
                                 </filter>
                             </filters>
