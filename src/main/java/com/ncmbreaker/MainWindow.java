@@ -49,6 +49,7 @@ public final class MainWindow extends JFrame {
     private final JButton addFolderButton = UiStyle.button("添加文件夹", UiIcons.folderPlus());
     private final JButton emptyAddFilesButton = UiStyle.primaryButton("添加 NCM 文件", UiIcons.filePlus());
     private final JButton emptyAddFolderButton = UiStyle.button("添加文件夹", UiIcons.folderPlus());
+    private final JButton emptyOptionsButton = UiStyle.ghostButton("转换设置", UiIcons.settings());
     private final JButton selectionButton = UiStyle.button("批量选择", UiIcons.chevronDown());
     private final JButton exportCoverButton = UiStyle.ghostButton("导出封面", UiIcons.image());
     private final JButton removeButton = UiStyle.ghostButton("移除所选", UiIcons.trash());
@@ -60,7 +61,6 @@ public final class MainWindow extends JFrame {
 
     private Path outputDirectory;
     private final JLabel outputPathLabel = new JLabel();
-    private final JLabel optionsSummaryLabel = new JLabel();
     private final JLabel summaryLabel = new JLabel("0 个文件");
     private final JProgressBar overallProgress = new JProgressBar(0, 100);
     private final JPanel centerCards = new JPanel(new CardLayout());
@@ -324,13 +324,21 @@ public final class MainWindow extends JFrame {
         buttons.add(emptyAddFilesButton);
         buttons.add(emptyAddFolderButton);
         box.add(buttons);
+        box.add(Box.createVerticalStrut(10));
+
+        emptyOptionsButton.setMargin(new Insets(5, 16, 5, 16));
+        var settingsRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+        settingsRow.setOpaque(false);
+        settingsRow.setAlignmentX(Component.CENTER_ALIGNMENT);
+        settingsRow.add(emptyOptionsButton);
+        box.add(settingsRow);
 
         outer.add(box);
         return outer;
     }
 
     private JPanel createFooter() {
-        var footer = new JPanel(new BorderLayout(16, 0));
+        var footer = new JPanel(new GridBagLayout());
         footer.setBackground(DarkTheme.CHROME);
         footer.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, DarkTheme.BORDER_SUBTLE),
@@ -348,13 +356,23 @@ public final class MainWindow extends JFrame {
         outputPathLabel.putClientProperty("html.disable", Boolean.TRUE);
         left.add(outputPathLabel);
         left.add(browseOutputButton);
-        left.add(optionsButton);
 
-        optionsSummaryLabel.setForeground(DarkTheme.MUTED);
-        optionsSummaryLabel.setFont(optionsSummaryLabel.getFont().deriveFont(12f));
-        optionsSummaryLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 4));
-        left.add(optionsSummaryLabel);
-        footer.add(left, BorderLayout.WEST);
+        var gbc = new GridBagConstraints();
+        gbc.gridx = 0;
+        gbc.gridy = 0;
+        gbc.weightx = 1.0;
+        gbc.anchor = GridBagConstraints.WEST;
+        footer.add(left, gbc);
+
+        optionsButton.setMargin(new Insets(6, 18, 6, 18));
+        optionsButton.setVisible(false);
+        var center = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+        center.setOpaque(false);
+        center.add(optionsButton);
+        gbc.gridx = 1;
+        gbc.weightx = 0.0;
+        gbc.anchor = GridBagConstraints.CENTER;
+        footer.add(center, gbc);
 
         var right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         right.setOpaque(false);
@@ -371,7 +389,10 @@ public final class MainWindow extends JFrame {
         startButton.setPreferredSize(new Dimension(112, 34));
         right.add(cancelButton);
         right.add(startButton);
-        footer.add(right, BorderLayout.EAST);
+        gbc.gridx = 2;
+        gbc.weightx = 1.0;
+        gbc.anchor = GridBagConstraints.EAST;
+        footer.add(right, gbc);
         return footer;
     }
 
@@ -421,6 +442,7 @@ public final class MainWindow extends JFrame {
         addFolderButton.addActionListener(event -> chooseFolder());
         emptyAddFilesButton.addActionListener(event -> chooseFiles());
         emptyAddFolderButton.addActionListener(event -> chooseFolder());
+        emptyOptionsButton.addActionListener(event -> openConversionOptions());
         browseOutputButton.addActionListener(event -> chooseOutputDirectory());
         optionsButton.addActionListener(event -> openConversionOptions());
         removeButton.addActionListener(event -> removeSelected());
@@ -433,20 +455,9 @@ public final class MainWindow extends JFrame {
     private void refreshOutputSummary() {
         outputPathLabel.setText(elide(outputDirectory.toString(), 34));
         outputPathLabel.setToolTipText(outputDirectory.toString());
-
-        var opts = settings.processing(true);
-        var parts = new ArrayList<String>();
-        if (opts.tags()) parts.add("标签");
-        if (opts.cover()) parts.add("封面");
-        if (opts.saveLyrics() || opts.embedLyrics()) parts.add("歌词");
-        parts.add(switch (opts.conflictPolicy()) {
-            case RENAME -> "自动编号";
-            case SKIP -> "跳过同名";
-            case OVERWRITE -> "覆盖同名";
-        });
-        var summary = String.join(" · ", parts);
-        optionsSummaryLabel.setText(summary);
-        optionsButton.setToolTipText("当前转换设置：" + summary + "（目录布局：" + opts.layout() + "）");
+        var tip = "配置输出目录结构、音乐标签、专辑封面与歌词选项";
+        optionsButton.setToolTipText(tip);
+        emptyOptionsButton.setToolTipText(tip);
     }
 
     private void openConversionOptions() {
@@ -685,11 +696,13 @@ public final class MainWindow extends JFrame {
         addFolderButton.setEnabled(!busy);
         emptyAddFilesButton.setEnabled(!busy);
         emptyAddFolderButton.setEnabled(!busy);
+        emptyOptionsButton.setEnabled(!busy);
         removeButton.setEnabled(!busy && tableModel.hasSelected());
         clearButton.setEnabled(!busy && hasRows);
         selectionButton.setEnabled(!busy && hasRows);
         browseOutputButton.setEnabled(!busy);
-        optionsButton.setEnabled(!busy);
+        optionsButton.setVisible(hasRows);
+        optionsButton.setEnabled(!busy && hasRows);
         startButton.setEnabled(!busy && hasSelected);
         startButton.setText(hasSelected ? "开始转换 (" + selectedConvertible.size() + ")" : "开始转换");
         exportCoverButton.setEnabled(!busy && hasSelected);
