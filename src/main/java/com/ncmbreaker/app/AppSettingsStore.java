@@ -92,7 +92,8 @@ public final class AppSettingsStore implements AutoCloseable {
                 option(conversion ? Option.CONVERSION_COVER : Option.DOWNLOAD_COVER), value.enrich(), value.replaceExisting(),
                 value.saveLyrics(), value.embedLyrics(), value.translation(), value.romanization(), value.exportCover(),
                 value.albumCover(), value.playlist(), value.layout(), value.template(),
-                conversion ? conflictPolicy : value.conflictPolicy());
+                conversion ? conflictPolicy : value.conflictPolicy(),
+                conversion ? value.sourceCleanup() : ProcessingOptions.SourceCleanup.KEEP);
         var defaults = ProcessingOptions.defaults();
         return new ProcessingOptions(option(conversion ? Option.CONVERSION_TAGS : Option.DOWNLOAD_TAGS),
                 option(conversion ? Option.CONVERSION_COVER : Option.DOWNLOAD_COVER), false, false, false, false,

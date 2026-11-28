@@ -45,6 +45,60 @@ public final class UiIcons {
         });
     }
 
+    public static Icon musicFolder() {
+        return stroke(16, null, g -> {
+            drawFolderOutline(g);
+            g.draw(new Line2D.Float(8.8f, 7.1f, 8.8f, 10.7f));
+            g.draw(new Line2D.Float(8.8f, 7.1f, 10.8f, 6.7f));
+            g.fill(new Ellipse2D.Float(6.5f, 9.5f, 2.5f, 2.0f));
+        });
+    }
+
+    public static Icon info(boolean badge) {
+        return new Icon() {
+            @Override public int getIconWidth() { return 16; }
+            @Override public int getIconHeight() { return 16; }
+            @Override public void paintIcon(Component c, Graphics raw, int x, int y) {
+                stroke(16, null, g -> {
+                    g.draw(new Ellipse2D.Float(2.2f, 2.2f, 11.6f, 11.6f));
+                    g.draw(new Line2D.Float(8f, 7.3f, 8f, 11.0f));
+                    g.fill(new Ellipse2D.Float(7.2f, 4.5f, 1.6f, 1.6f));
+                }).paintIcon(c, raw, x, y);
+                if (badge) {
+                    var g = (Graphics2D) raw.create();
+                    try {
+                        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                        g.translate(x, y);
+                        g.setColor(DarkTheme.CHROME);
+                        g.fill(new Ellipse2D.Float(10.0f, 0.8f, 5.4f, 5.4f));
+                        g.setColor(DarkTheme.PRIMARY_HOVER);
+                        g.fill(new Ellipse2D.Float(11.0f, 1.8f, 3.6f, 3.6f));
+                    } finally {
+                        g.dispose();
+                    }
+                }
+            }
+        };
+    }
+
+    public static Icon externalLink() {
+        return stroke(16, null, g -> {
+            var box = new Path2D.Float();
+            box.moveTo(7.2f, 3.4f);
+            box.lineTo(3.4f, 3.4f);
+            box.lineTo(3.4f, 12.6f);
+            box.lineTo(12.6f, 12.6f);
+            box.lineTo(12.6f, 8.8f);
+            g.draw(box);
+            g.draw(new Line2D.Float(8.0f, 8.0f, 13.0f, 3.0f));
+            var head = new Path2D.Float();
+            head.moveTo(9.6f, 3.0f);
+            head.lineTo(13.0f, 3.0f);
+            head.lineTo(13.0f, 6.4f);
+            g.draw(head);
+        });
+    }
+
     public static Icon folder() {
         return stroke(16, null, UiIcons::drawFolderOutline);
     }

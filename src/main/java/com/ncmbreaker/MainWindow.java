@@ -2,7 +2,11 @@ package com.ncmbreaker;
 
 import com.ncmbreaker.app.AppSettingsStore;
 import com.ncmbreaker.app.AppSettingsStore.Directory;
+import com.ncmbreaker.app.AppVersion;
 import com.ncmbreaker.app.FileSize;
+import com.ncmbreaker.app.NeteaseDirectoryDetector;
+import com.ncmbreaker.app.UpdateChecker;
+import com.ncmbreaker.app.UpdateChecker.ReleaseInfo;
 import com.ncmbreaker.audio.AudioProcessingService;
 import com.ncmbreaker.audio.AudioResult;
 import com.ncmbreaker.audio.OutputPlanner;
@@ -18,6 +22,7 @@ import com.ncmbreaker.ui.UiStyle;
 import com.ncmbreaker.ui.WorkspaceTabs;
 import com.ncmbreaker.ui.account.AccountMenu;
 import com.ncmbreaker.ui.music.MusicPanel;
+import com.ncmbreaker.ui.support.AboutDialog;
 import com.ncmbreaker.ui.support.StarInvitation;
 import javax.swing.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -26,18 +31,29 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableCellRenderer;
 import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
+import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.geom.RoundRectangle2D;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public final class MainWindow extends JFrame {
     private final AppSettingsStore settings = new AppSettingsStore();
@@ -47,17 +63,21 @@ public final class MainWindow extends JFrame {
 
     private final JButton addFilesButton = UiStyle.button("添加文件", UiIcons.filePlus());
     private final JButton addFolderButton = UiStyle.button("添加文件夹", UiIcons.folderPlus());
+    private final JButton detectNeteaseButton = UiStyle.button("网易云目录", UiIcons.musicFolder());
     private final JButton emptyAddFilesButton = UiStyle.primaryButton("添加 NCM 文件", UiIcons.filePlus());
     private final JButton emptyAddFolderButton = UiStyle.button("添加文件夹", UiIcons.folderPlus());
+    private final JButton emptyDetectNeteaseButton = UiStyle.button("扫描网易云目录", UiIcons.musicFolder());
     private final JButton emptyOptionsButton = UiStyle.ghostButton("转换设置", UiIcons.settings());
     private final JButton selectionButton = UiStyle.button("批量选择", UiIcons.chevronDown());
     private final JButton exportCoverButton = UiStyle.ghostButton("导出封面", UiIcons.image());
     private final JButton removeButton = UiStyle.ghostButton("移除所选", UiIcons.trash());
     private final JButton clearButton = UiStyle.ghostButton("清空列表", null);
     private final JButton browseOutputButton = UiStyle.button("更改目录", UiIcons.folder());
+    private final JButton openOutputButton = UiStyle.ghostButton("打开目录", UiIcons.externalLink());
     private final JButton optionsButton = UiStyle.button("转换设置", UiIcons.settings());
     private final JButton cancelButton = UiStyle.button("取消");
     private final JButton startButton = UiStyle.primaryButton("开始转换");
+    private final JButton aboutButton = UiStyle.iconButton(UiIcons.info(false), "关于 NCM Breaker（v" + AppVersion.current() + "）");
 
     private Path outputDirectory;
     private final JLabel outputPathLabel = new JLabel();
@@ -69,8 +89,12 @@ public final class MainWindow extends JFrame {
     private final AccountMenu accountMenu = new AccountMenu();
     private final MusicPanel musicPanel = new MusicPanel(settings);
     private final StarInvitation starInvitation;
+    private final Timer startupUpdateTimer;
 
     private SwingWorker<?, ?> scanWorker;
+    private SwingWorker<?, ?> detectWorker;
+    private SwingWorker<ReleaseInfo, Void> updateCheckWorker;
+    private ReleaseInfo latestRelease;
     private ConversionWorker conversionWorker;
     private boolean closing;
     private LoginSession currentSession;
@@ -80,8 +104,14 @@ public final class MainWindow extends JFrame {
         outputDirectory = settings.directory(Directory.CONVERSION_OUTPUT, Path.of(defaultOutputPath()))
                 .toAbsolutePath().normalize();
         starInvitation = new StarInvitation(this, () -> closing || busy() || musicPanel.isBusy());
+        startupUpdateTimer = new Timer(2500, event -> checkUpdatesQuietly());
+        startupUpdateTimer.setRepeats(false);
         table = createTable();
         selectionButton.setHorizontalTextPosition(SwingConstants.LEFT);
+        detectNeteaseButton.setToolTipText("自动探测并扫描网易云音乐本地下载目录");
+        emptyDetectNeteaseButton.setToolTipText("自动探测并扫描网易云音乐本地下载目录");
+        openOutputButton.setToolTipText("在文件管理器中打开输出目录");
+        aboutButton.setName("header.about");
 
         musicPanel.setLoginAction(this::showAccountPage);
         musicPanel.setTaskSuccessListener(starInvitation::taskSucceeded);
@@ -101,6 +131,7 @@ public final class MainWindow extends JFrame {
             }
         }));
         accountMenu.restoreLogin();
+        startupUpdateTimer.start();
     }
 
     private void configureWindow() {
@@ -113,6 +144,9 @@ public final class MainWindow extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
+                startupUpdateTimer.stop();
+                if (updateCheckWorker != null) updateCheckWorker.cancel(true);
+                if (detectWorker != null) detectWorker.cancel(true);
                 settings.close();
                 starInvitation.close();
                 musicPanel.close();
@@ -181,8 +215,9 @@ public final class MainWindow extends JFrame {
         gbc.anchor = GridBagConstraints.CENTER;
         header.add(pages.navBar(), gbc);
 
-        var rightWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        var rightWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         rightWrap.setOpaque(false);
+        rightWrap.add(aboutButton);
         rightWrap.add(accountMenu);
         gbc.gridx = 2;
         gbc.weightx = 1.0;
@@ -237,6 +272,7 @@ public final class MainWindow extends JFrame {
         left.setOpaque(false);
         left.add(addFilesButton);
         left.add(addFolderButton);
+        left.add(detectNeteaseButton);
 
         var selections = new JPopupMenu();
         for (var label : new String[]{"选择全部可转换文件", "只选择失败文件", "只选择未完成文件", "取消已完成文件的选择", "取消全部选择"}) {
@@ -244,7 +280,7 @@ public final class MainWindow extends JFrame {
             item.addActionListener(event -> {
                 if (busy()) return;
                 for (var entry : tableModel.entries()) {
-                    if (!entry.inspection.convertible()) continue;
+                    if (!entry.canConvert()) continue;
                     entry.selected = switch (label) {
                         case "选择全部可转换文件" -> true;
                         case "只选择失败文件" -> entry.state == RowState.FAILED;
@@ -323,6 +359,7 @@ public final class MainWindow extends JFrame {
         buttons.setAlignmentX(Component.CENTER_ALIGNMENT);
         buttons.add(emptyAddFilesButton);
         buttons.add(emptyAddFolderButton);
+        buttons.add(emptyDetectNeteaseButton);
         box.add(buttons);
         box.add(Box.createVerticalStrut(10));
 
@@ -356,6 +393,7 @@ public final class MainWindow extends JFrame {
         outputPathLabel.putClientProperty("html.disable", Boolean.TRUE);
         left.add(outputPathLabel);
         left.add(browseOutputButton);
+        left.add(openOutputButton);
 
         var gbc = new GridBagConstraints();
         gbc.gridx = 0;
@@ -434,28 +472,205 @@ public final class MainWindow extends JFrame {
                 () -> !busy() && tableModel.hasConvertible(),
                 tableModel::toggleAll
         );
+        installTableContextMenu(result);
         return result;
+    }
+
+    private void installTableContextMenu(JTable targetTable) {
+        targetTable.addMouseListener(new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent event) { maybeShowPopup(event); }
+            @Override public void mouseReleased(MouseEvent event) { maybeShowPopup(event); }
+
+            private void maybeShowPopup(MouseEvent event) {
+                if (!event.isPopupTrigger()) return;
+                int row = targetTable.rowAtPoint(event.getPoint());
+                if (row >= 0 && !targetTable.isRowSelected(row)) {
+                    targetTable.setRowSelectionInterval(row, row);
+                }
+                FileEntry entry = row >= 0
+                        ? tableModel.entryAt(targetTable.convertRowIndexToModel(row))
+                        : null;
+                var menu = new JPopupMenu();
+
+                var revealOut = new JMenuItem("定位输出文件");
+                revealOut.setEnabled(entry != null && entry.output != null && Files.exists(entry.output));
+                revealOut.addActionListener(e -> {
+                    if (entry != null && entry.output != null) revealPath(entry.output);
+                });
+                menu.add(revealOut);
+
+                var revealSrc = new JMenuItem("定位源 NCM 文件");
+                revealSrc.setEnabled(entry != null && !entry.sourceRemoved && Files.exists(entry.source));
+                revealSrc.addActionListener(e -> {
+                    if (entry != null) revealPath(entry.source);
+                });
+                menu.add(revealSrc);
+
+                var openOutDir = new JMenuItem("打开输出目录");
+                openOutDir.addActionListener(e -> openOutputDirectory());
+                menu.add(openOutDir);
+
+                if (entry != null) {
+                    menu.addSeparator();
+                    var removeRow = new JMenuItem("从列表移除");
+                    removeRow.setEnabled(!busy());
+                    removeRow.addActionListener(e -> {
+                        if (busy()) return;
+                        tableModel.removeEntry(entry);
+                        knownPaths.remove(entry.source);
+                        targetTable.getTableHeader().repaint();
+                        updateControls();
+                    });
+                    menu.add(removeRow);
+                }
+
+                menu.show(event.getComponent(), event.getX(), event.getY());
+            }
+        });
     }
 
     private void bindActions() {
         addFilesButton.addActionListener(event -> chooseFiles());
         addFolderButton.addActionListener(event -> chooseFolder());
+        detectNeteaseButton.addActionListener(event -> detectNeteaseDirectories());
         emptyAddFilesButton.addActionListener(event -> chooseFiles());
         emptyAddFolderButton.addActionListener(event -> chooseFolder());
+        emptyDetectNeteaseButton.addActionListener(event -> detectNeteaseDirectories());
         emptyOptionsButton.addActionListener(event -> openConversionOptions());
         browseOutputButton.addActionListener(event -> chooseOutputDirectory());
+        openOutputButton.addActionListener(event -> openOutputDirectory());
         optionsButton.addActionListener(event -> openConversionOptions());
         removeButton.addActionListener(event -> removeSelected());
         clearButton.addActionListener(event -> clearEntries());
         startButton.addActionListener(event -> startConversion());
         exportCoverButton.addActionListener(event -> exportCovers());
         cancelButton.addActionListener(event -> cancelConversion());
+        aboutButton.addActionListener(event -> showAboutDialog());
+    }
+
+    private void showAboutDialog() {
+        var dialog = new AboutDialog(this, latestRelease, this::applyReleaseInfo);
+        dialog.setVisible(true);
+    }
+
+    private void checkUpdatesQuietly() {
+        if (closing || updateCheckWorker != null) return;
+        updateCheckWorker = new SwingWorker<>() {
+            @Override protected ReleaseInfo doInBackground() throws Exception {
+                return UpdateChecker.checkLatest();
+            }
+            @Override protected void done() {
+                updateCheckWorker = null;
+                if (closing) return;
+                try {
+                    applyReleaseInfo(get());
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        updateCheckWorker.execute();
+    }
+
+    private void applyReleaseInfo(ReleaseInfo info) {
+        if (info == null) return;
+        latestRelease = info;
+        aboutButton.setIcon(UiIcons.info(info.updateAvailable()));
+        aboutButton.setToolTipText(info.updateAvailable()
+                ? "发现新版本 " + info.tagName() + "，点击查看详情"
+                : "关于 NCM Breaker（v" + AppVersion.current() + "）");
+    }
+
+    private void openOutputDirectory() {
+        var target = outputDirectory;
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws Exception {
+                Files.createDirectories(target);
+                Desktop.getDesktop().open(target.toFile());
+                return null;
+            }
+            @Override protected void done() {
+                try {
+                    get();
+                } catch (Exception exception) {
+                    if (!closing) {
+                        JOptionPane.showMessageDialog(MainWindow.this,
+                                "无法打开输出目录：\n" + target, "打开目录", JOptionPane.WARNING_MESSAGE);
+                    }
+                }
+            }
+        }.execute();
+    }
+
+    private void revealPath(Path path) {
+        var normalized = path.toAbsolutePath().normalize();
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws Exception {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)
+                        && Files.exists(normalized)) {
+                    Desktop.getDesktop().browseFileDirectory(normalized.toFile());
+                    return null;
+                }
+                if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")
+                        && Files.exists(normalized)) {
+                    new ProcessBuilder("explorer.exe", "/select," + normalized).start();
+                    return null;
+                }
+                var dir = Files.isDirectory(normalized) ? normalized : normalized.getParent();
+                if (dir != null && Files.isDirectory(dir)) {
+                    Desktop.getDesktop().open(dir.toFile());
+                }
+                return null;
+            }
+            @Override protected void done() {
+                try {
+                    get();
+                } catch (Exception ignored) {
+                    if (!closing) {
+                        JOptionPane.showMessageDialog(MainWindow.this,
+                                "文件路径：\n" + normalized, "定位文件", JOptionPane.INFORMATION_MESSAGE);
+                    }
+                }
+            }
+        }.execute();
+    }
+
+    private void detectNeteaseDirectories() {
+        if (closing || busy()) return;
+        detectWorker = new SwingWorker<List<Path>, Void>() {
+            @Override protected List<Path> doInBackground() {
+                return NeteaseDirectoryDetector.detect();
+            }
+            @Override protected void done() {
+                detectWorker = null;
+                updateControls();
+                if (closing || isCancelled()) return;
+                try {
+                    var found = get();
+                    if (found.isEmpty()) {
+                        int choice = JOptionPane.showConfirmDialog(MainWindow.this,
+                                "未检测到网易云音乐默认下载目录，是否手动选择文件夹？",
+                                "扫描网易云目录", JOptionPane.YES_NO_OPTION, JOptionPane.INFORMATION_MESSAGE);
+                        if (choice == JOptionPane.YES_OPTION) chooseFolder();
+                        return;
+                    }
+                    settings.setDirectory(Directory.NCM_INPUT, found.get(0));
+                    scan(found);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException exception) {
+                    JOptionPane.showMessageDialog(MainWindow.this,
+                            "检测网易云下载目录失败", "扫描网易云目录", JOptionPane.WARNING_MESSAGE);
+                }
+            }
+        };
+        detectWorker.execute();
+        updateControls();
     }
 
     private void refreshOutputSummary() {
-        outputPathLabel.setText(elide(outputDirectory.toString(), 34));
+        outputPathLabel.setText(elide(outputDirectory.toString(), 28));
         outputPathLabel.setToolTipText(outputDirectory.toString());
-        var tip = "配置输出目录结构、音乐标签、专辑封面与歌词选项";
+        var tip = "配置输出目录结构、原文件清理、音乐标签、专辑封面与歌词选项";
         optionsButton.setToolTipText(tip);
         emptyOptionsButton.setToolTipText(tip);
     }
@@ -464,7 +679,7 @@ public final class MainWindow extends JFrame {
         if (busy()) return;
         var selected = tableModel.convertibleSelected();
         var sourceEntries = selected.isEmpty()
-                ? tableModel.entries().stream().filter(entry -> entry.inspection.convertible()).toList()
+                ? tableModel.entries().stream().filter(FileEntry::canConvert).toList()
                 : selected;
         var previews = new ArrayList<ProcessingOptionsPanel.PreviewItem>();
         for (int index = 0; index < sourceEntries.size(); index++) {
@@ -669,6 +884,13 @@ public final class MainWindow extends JFrame {
 
     private void closeWindow() {
         closing = true;
+        startupUpdateTimer.stop();
+        if (updateCheckWorker != null) {
+            updateCheckWorker.cancel(true);
+        }
+        if (detectWorker != null) {
+            detectWorker.cancel(true);
+        }
         starInvitation.close();
         musicPanel.close();
         accountMenu.close();
@@ -694,13 +916,16 @@ public final class MainWindow extends JFrame {
 
         addFilesButton.setEnabled(!busy);
         addFolderButton.setEnabled(!busy);
+        detectNeteaseButton.setEnabled(!busy);
         emptyAddFilesButton.setEnabled(!busy);
         emptyAddFolderButton.setEnabled(!busy);
+        emptyDetectNeteaseButton.setEnabled(!busy);
         emptyOptionsButton.setEnabled(!busy);
         removeButton.setEnabled(!busy && tableModel.hasSelected());
         clearButton.setEnabled(!busy && hasRows);
         selectionButton.setEnabled(!busy && hasRows);
         browseOutputButton.setEnabled(!busy);
+        openOutputButton.setEnabled(true);
         optionsButton.setVisible(hasRows);
         optionsButton.setEnabled(!busy && hasRows);
         startButton.setEnabled(!busy && hasSelected);
@@ -716,29 +941,31 @@ public final class MainWindow extends JFrame {
     }
 
     private boolean busy() {
-        return scanWorker != null || conversionWorker != null;
+        return scanWorker != null || detectWorker != null || conversionWorker != null;
     }
 
     private void updateSummary() {
         var entries = tableModel.entries();
         var success = entries.stream().filter(entry -> entry.state == RowState.DONE).count();
         var failed = entries.stream().filter(entry -> entry.state == RowState.FAILED).count();
-        var selected = entries.stream().filter(entry -> entry.selected && entry.inspection.convertible()).toList();
-        var totalBytes = selected.stream().mapToLong(entry -> Math.max(1, entry.inspection.audioSize())).sum();
-        var completedBytes = selected.stream()
+        var selected = entries.stream().filter(entry -> entry.selected && entry.canConvert()).toList();
+        var activeBatch = conversionWorker != null ? conversionWorker.entries : selected;
+        var totalBytes = activeBatch.stream().mapToLong(entry -> Math.max(1, entry.inspection.audioSize())).sum();
+        var completedBytes = activeBatch.stream()
                 .mapToLong(entry -> Math.max(1, entry.inspection.audioSize()) * entry.progress / 100)
                 .sum();
         var percent = totalBytes == 0 ? 0 : (int) Math.min(100, completedBytes * 100 / totalBytes);
         overallProgress.setValue(percent);
 
         if (entries.isEmpty()) {
-            summaryLabel.setText(scanWorker != null ? "正在扫描文件…" : "未添加文件");
+            summaryLabel.setText(detectWorker != null ? "正在检测网易云目录…"
+                    : scanWorker != null ? "正在扫描文件…" : "未添加文件");
             return;
         }
         var summary = "已选 " + selected.size() + " / " + entries.size() + " 个";
         if (success > 0 || failed > 0) {
             summary += "  ·  完成 " + success + (failed > 0 ? "，失败 " + failed : "");
-        } else if (scanWorker != null) {
+        } else if (scanWorker != null || detectWorker != null) {
             summary += "  ·  正在检测";
         }
         summaryLabel.setText(summary);
@@ -786,6 +1013,7 @@ public final class MainWindow extends JFrame {
         private final NcmFileIO.Inspection inspection;
         private final Path inputRoot;
         private boolean selected;
+        private boolean sourceRemoved;
         private RowState state;
         private int progress;
         private String message;
@@ -798,6 +1026,10 @@ public final class MainWindow extends JFrame {
             selected = inspection.convertible();
             state = inspection.convertible() ? RowState.READY : RowState.UNSUPPORTED;
             message = inspection.detail();
+        }
+
+        private boolean canConvert() {
+            return inspection.convertible() && !sourceRemoved;
         }
 
         private void update(RowState state, int progress, String message, Path output) {
@@ -828,7 +1060,7 @@ public final class MainWindow extends JFrame {
 
         @Override
         public boolean isCellEditable(int row, int column) {
-            return column == 0 && !busy() && entries.get(row).inspection.convertible();
+            return column == 0 && !busy() && entries.get(row).canConvert();
         }
 
         @Override
@@ -869,16 +1101,16 @@ public final class MainWindow extends JFrame {
         }
 
         private boolean hasConvertible() {
-            return entries.stream().anyMatch(entry -> entry.inspection.convertible());
+            return entries.stream().anyMatch(FileEntry::canConvert);
         }
 
         private boolean allSelectableChecked() {
-            var selectable = entries.stream().filter(entry -> entry.inspection.convertible()).toList();
+            var selectable = entries.stream().filter(FileEntry::canConvert).toList();
             return !selectable.isEmpty() && selectable.stream().allMatch(entry -> entry.selected);
         }
 
         private List<FileEntry> convertibleSelected() {
-            return entries.stream().filter(entry -> entry.selected && entry.inspection.convertible()).toList();
+            return entries.stream().filter(entry -> entry.selected && entry.canConvert()).toList();
         }
 
         private List<FileEntry> removeSelected() {
@@ -888,13 +1120,19 @@ public final class MainWindow extends JFrame {
             return removed;
         }
 
+        private void removeEntry(FileEntry target) {
+            if (entries.remove(target)) {
+                fireTableDataChanged();
+            }
+        }
+
         private void clear() {
             entries.clear();
             fireTableDataChanged();
         }
 
         private void toggleAll() {
-            var selectable = entries.stream().filter(entry -> entry.inspection.convertible()).toList();
+            var selectable = entries.stream().filter(FileEntry::canConvert).toList();
             var select = selectable.stream().anyMatch(entry -> !entry.selected);
             selectable.forEach(entry -> entry.selected = select);
             fireTableDataChanged();
@@ -971,22 +1209,28 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    private record ProgressUpdate(FileEntry entry, RowState state, int progress, String message, Path output) { }
+    private record ProgressUpdate(FileEntry entry, RowState state, int progress, String message, Path output, boolean sourceRemoved) {
+        private ProgressUpdate(FileEntry entry, RowState state, int progress, String message, Path output) {
+            this(entry, state, progress, message, output, false);
+        }
+    }
 
     private final class ConversionWorker extends SwingWorker<Void, ProgressUpdate> {
+        private static final int MAX_CONCURRENCY = 4;
         private final List<FileEntry> entries;
         private final Path targetDirectory;
         private final ProcessingOptions options;
         private final DownloadCancellation cancellation = new DownloadCancellation();
+        private final Set<DownloadCancellation> activeCancellations = ConcurrentHashMap.newKeySet();
         private final AudioProcessingService processing = new AudioProcessingService(currentSession);
-        private final List<AudioResult> outputs = new ArrayList<>();
         private Path playlistFile;
         private String playlistWarning;
         private String preflightError;
         private boolean coversOnly;
         private volatile boolean cancellationRequested;
-        private volatile Thread workerThread;
-        private boolean succeeded;
+        private volatile Thread coordinatorThread;
+        private volatile ExecutorService pool;
+        private final AtomicBoolean anySucceeded = new AtomicBoolean();
 
         private ConversionWorker(List<FileEntry> entries, Path targetDirectory, ProcessingOptions options) {
             this.entries = List.copyOf(entries);
@@ -996,14 +1240,24 @@ public final class MainWindow extends JFrame {
 
         @Override
         protected Void doInBackground() {
-            workerThread = Thread.currentThread();
+            coordinatorThread = Thread.currentThread();
+            int concurrency = Math.max(1, Math.min(MAX_CONCURRENCY,
+                    Math.min(entries.size(), Runtime.getRuntime().availableProcessors())));
+            var orderedOutputs = new AtomicReferenceArray<AudioResult>(entries.size());
             try {
                 if (!coversOnly) {
                     long totalBytes = entries.stream().mapToLong(e -> e.inspection.audioSize()).sum();
-                    long largest = entries.stream().mapToLong(e -> e.inspection.audioSize()).max().orElse(0);
+                    long temporaryBytes = options.needsTags() || options.exportCover()
+                            ? entries.stream()
+                                    .mapToLong(e -> e.inspection.audioSize())
+                                    .boxed()
+                                    .sorted(Comparator.reverseOrder())
+                                    .limit(concurrency)
+                                    .mapToLong(Long::longValue)
+                                    .sum()
+                            : 0;
                     try {
-                        OutputPlanner.preflightBatch(targetDirectory, totalBytes,
-                                options.needsTags() || options.exportCover() ? largest : 0);
+                        OutputPlanner.preflightBatch(targetDirectory, totalBytes, temporaryBytes);
                     } catch (Exception exception) {
                         preflightError = MusicException.describe(exception);
                         return null;
@@ -1019,42 +1273,44 @@ public final class MainWindow extends JFrame {
                     }
                 }
 
-                for (int index = 0; index < entries.size(); index++) {
-                    var entry = entries.get(index);
-                    if (cancellationRequested) {
-                        break;
-                    }
-                    publish(new ProgressUpdate(entry, RowState.CONVERTING, 0, coversOnly ? "正在导出封面" : "正在转换", null));
-                    var lastProgress = new int[]{-1};
+                var executor = Executors.newFixedThreadPool(concurrency, runnable -> {
+                    var thread = new Thread(runnable, "ncm-convert");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                pool = executor;
+                if (cancellationRequested) {
+                    executor.shutdownNow();
+                    return null;
+                }
+
+                var futures = new ArrayList<Future<?>>(entries.size());
+                for (int i = 0; i < entries.size(); i++) {
+                    final int index = i;
+                    futures.add(executor.submit(() -> convertSingle(index, orderedOutputs)));
+                }
+
+                executor.shutdown();
+                for (var future : futures) {
+                    if (cancellationRequested) break;
                     try {
-                        var context = new OutputPlanner.Context(targetDirectory, "本地转换", index + 1, entry.source, entry.inputRoot);
-                        var result = coversOnly ? processing.exportCover(entry.source, context, options, cancellation)
-                                : processing.convert(entry.source, context, options, cancellation, (completed, total) -> {
-                            if (cancellationRequested) {
-                                Thread.currentThread().interrupt();
-                            }
-                            var percent = total == 0 ? 100 : (int) Math.min(100, completed * 100 / total);
-                            if (percent != lastProgress[0]) {
-                                lastProgress[0] = percent;
-                                publish(new ProgressUpdate(entry, RowState.CONVERTING, percent, "正在转换", null));
-                            }
-                        }, null);
-                        outputs.add(result);
-                        if (result.outcome() == AudioResult.Outcome.SKIPPED) {
-                            publish(new ProgressUpdate(entry, RowState.SKIPPED, 100, "目标文件已存在", result.file()));
-                        } else {
-                            succeeded = true;
-                            var message = result.warningText().isBlank() ? "已完成" : "已完成；" + result.warningText();
-                            publish(new ProgressUpdate(entry, RowState.DONE, 100, message, result.file()));
-                        }
-                    } catch (CancellationException exception) {
-                        publish(new ProgressUpdate(entry, RowState.CANCELLED, entry.progress, "已取消", null));
+                        future.get();
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
                         break;
-                    } catch (Exception exception) {
-                        publish(new ProgressUpdate(entry, RowState.FAILED, entry.progress, exception.getMessage(), null));
+                    } catch (CancellationException | ExecutionException ignored) {
                     }
                 }
+                if (cancellationRequested) {
+                    executor.shutdownNow();
+                }
+
                 if (options.playlist() && !cancellationRequested && !coversOnly && preflightError == null) {
+                    var outputs = new ArrayList<AudioResult>(entries.size());
+                    for (int i = 0; i < orderedOutputs.length(); i++) {
+                        var item = orderedOutputs.get(i);
+                        if (item != null) outputs.add(item);
+                    }
                     try {
                         playlistFile = OutputPlanner.writePlaylist(targetDirectory, "本地转换", outputs, options.conflictPolicy());
                     } catch (Exception exception) {
@@ -1063,14 +1319,111 @@ public final class MainWindow extends JFrame {
                 }
                 return null;
             } finally {
-                workerThread = null;
+                if (pool != null) {
+                    pool.shutdownNow();
+                    pool = null;
+                }
+                coordinatorThread = null;
             }
+        }
+
+        private void convertSingle(int index, AtomicReferenceArray<AudioResult> orderedOutputs) {
+            var entry = entries.get(index);
+            if (cancellationRequested) {
+                publish(new ProgressUpdate(entry, RowState.CANCELLED, 0, "已取消", null));
+                return;
+            }
+            var taskCancellation = new DownloadCancellation();
+            activeCancellations.add(taskCancellation);
+            if (cancellationRequested) {
+                taskCancellation.cancel();
+            }
+            publish(new ProgressUpdate(entry, RowState.CONVERTING, 0, coversOnly ? "正在导出封面" : "正在转换", null));
+            var lastProgress = new int[]{-1};
+            try {
+                var context = new OutputPlanner.Context(targetDirectory, "本地转换", index + 1, entry.source, entry.inputRoot);
+                var result = coversOnly
+                        ? processing.exportCover(entry.source, context, options, taskCancellation)
+                        : processing.convert(entry.source, context, options, taskCancellation, (completed, total) -> {
+                            if (cancellationRequested) {
+                                taskCancellation.cancel();
+                                Thread.currentThread().interrupt();
+                            }
+                            var percent = total == 0 ? 100 : (int) Math.min(100, completed * 100 / total);
+                            if (percent != lastProgress[0]) {
+                                lastProgress[0] = percent;
+                                publish(new ProgressUpdate(entry, RowState.CONVERTING, percent, "正在转换", null));
+                            }
+                        }, null);
+                orderedOutputs.set(index, result);
+                if (result.outcome() == AudioResult.Outcome.SKIPPED) {
+                    publish(new ProgressUpdate(entry, RowState.SKIPPED, 100, "目标文件已存在", result.file()));
+                } else {
+                    anySucceeded.set(true);
+                    var message = result.warningText().isBlank() ? "已完成" : "已完成；" + result.warningText();
+                    boolean removed = false;
+                    var cleanupNote = cleanupSourceIfNeeded(entry.source, result);
+                    if (cleanupNote != null) {
+                        removed = cleanupNote.removed();
+                        message += "；" + cleanupNote.note();
+                    }
+                    publish(new ProgressUpdate(entry, RowState.DONE, 100, message, result.file(), removed));
+                }
+            } catch (CancellationException exception) {
+                publish(new ProgressUpdate(entry, RowState.CANCELLED, entry.progress, "已取消", null));
+            } catch (Exception exception) {
+                if (cancellationRequested || taskCancellation.isCancelled()) {
+                    publish(new ProgressUpdate(entry, RowState.CANCELLED, entry.progress, "已取消", null));
+                } else {
+                    publish(new ProgressUpdate(entry, RowState.FAILED, entry.progress, exception.getMessage(), null));
+                }
+            } finally {
+                activeCancellations.remove(taskCancellation);
+            }
+        }
+
+        private record CleanupResult(boolean removed, String note) { }
+
+        private CleanupResult cleanupSourceIfNeeded(Path source, AudioResult result) {
+            if (coversOnly || cancellationRequested
+                    || options.sourceCleanup() == ProcessingOptions.SourceCleanup.KEEP
+                    || result.outcome() != AudioResult.Outcome.WRITTEN) {
+                return null;
+            }
+            try {
+                var target = result.file();
+                if (target == null || !Files.isRegularFile(target) || Files.size(target) <= 0) {
+                    return new CleanupResult(false, "输出文件未确认，已保留原文件");
+                }
+                if (Files.exists(source) && Files.isSameFile(source, target)) {
+                    return null;
+                }
+                if (options.sourceCleanup() == ProcessingOptions.SourceCleanup.TRASH) {
+                    if (ProcessingOptionsPanel.trashSupported()
+                            && Desktop.getDesktop().moveToTrash(source.toFile())) {
+                        return new CleanupResult(true, "原文件已移入回收站");
+                    }
+                    return new CleanupResult(false, "系统不支持移入回收站，已保留原文件");
+                }
+                if (options.sourceCleanup() == ProcessingOptions.SourceCleanup.DELETE) {
+                    Files.deleteIfExists(source);
+                    return new CleanupResult(true, "原文件已删除");
+                }
+            } catch (IOException | RuntimeException exception) {
+                return new CleanupResult(false, "原文件未清理：" + exception.getMessage());
+            }
+            return null;
         }
 
         private void requestCancellation() {
             cancellationRequested = true;
             cancellation.cancel();
-            var thread = workerThread;
+            activeCancellations.forEach(DownloadCancellation::cancel);
+            var activePool = pool;
+            if (activePool != null) {
+                activePool.shutdownNow();
+            }
+            var thread = coordinatorThread;
             if (thread != null) {
                 thread.interrupt();
             }
@@ -1079,6 +1432,10 @@ public final class MainWindow extends JFrame {
         @Override
         protected void process(List<ProgressUpdate> updates) {
             for (var update : updates) {
+                if (update.sourceRemoved()) {
+                    update.entry.sourceRemoved = true;
+                    update.entry.selected = false;
+                }
                 update.entry.update(update.state, update.progress, update.message, update.output);
             }
             tableModel.refresh();
@@ -1092,8 +1449,8 @@ public final class MainWindow extends JFrame {
                         .forEach(entry -> entry.update(RowState.READY, 0, entry.inspection.detail(), null));
             } else if (cancellationRequested) {
                 entries.stream()
-                        .filter(entry -> entry.state == RowState.QUEUED)
-                        .forEach(entry -> entry.update(RowState.CANCELLED, 0, "已取消", null));
+                        .filter(entry -> entry.state == RowState.QUEUED || entry.state == RowState.CONVERTING)
+                        .forEach(entry -> entry.update(RowState.CANCELLED, entry.progress, "已取消", null));
             }
             conversionWorker = null;
             tableModel.refresh();
@@ -1112,7 +1469,7 @@ public final class MainWindow extends JFrame {
             }
             if (closing) {
                 dispose();
-            } else if (!cancellationRequested && succeeded) {
+            } else if (!cancellationRequested && anySucceeded.get()) {
                 starInvitation.taskSucceeded();
             }
         }

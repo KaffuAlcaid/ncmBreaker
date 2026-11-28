@@ -13,6 +13,9 @@ import java.util.concurrent.CancellationException;
 import static com.ncmbreaker.audio.AudioResult.WarningCode.*;
 
 public final class AudioTagWriter {
+    static {
+        AudioFileIO.getDefaultAudioFileIO();
+    }
     @FunctionalInterface public interface CoverSource { byte[] load() throws Exception; }
     private AudioTagWriter() { }
 

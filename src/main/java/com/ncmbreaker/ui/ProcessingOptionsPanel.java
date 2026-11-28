@@ -35,6 +35,8 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
     private final JComboBox<String> coverMode = new JComboBox<>(new String[]{"与音频同名", "按专辑保存"});
     private final JPanel coverModeRow;
     private final JCheckBox playlist = check("生成 M3U8 播放列表");
+    private final JComboBox<ProcessingOptions.SourceCleanup> sourceCleanup =
+            new JComboBox<>(ProcessingOptions.SourceCleanup.values());
     private final JTextField directory = new JTextField();
     private final JComboBox<ProcessingOptions.Layout> layout = new JComboBox<>();
     private final JComboBox<String> conflict = new JComboBox<>(new String[]{"自动添加编号", "跳过已有文件", "覆盖已有文件"});
@@ -81,6 +83,10 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         coverMode.setSelectedIndex(initial.albumCover() ? 1 : 0);
         playlist.setSelected(initial.playlist());
         playlist.setVisible(batch);
+        sourceCleanup.setSelectedItem(conversion ? initial.sourceCleanup() : ProcessingOptions.SourceCleanup.KEEP);
+        if (conversion && !trashSupported()) {
+            sourceCleanup.setToolTipText("当前系统环境不支持回收站操作，选择“移入系统回收站”时将保留原文件");
+        }
 
         UiStyle.textField(directory);
         UiStyle.textField(template);
@@ -171,7 +177,8 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
 
         // Card 3: 可折叠高级选项
         boolean hasNonDefaultAdvanced = initial.replaceExisting() || initial.translation()
-                || initial.romanization() || initial.exportCover() || (batch && initial.playlist());
+                || initial.romanization() || initial.exportCover() || (batch && initial.playlist())
+                || (conversion && initial.sourceCleanup() != ProcessingOptions.SourceCleanup.KEEP);
         var advCard = UiStyle.card(new BorderLayout());
         advCard.setAlignmentX(LEFT_ALIGNMENT);
         advCard.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
@@ -180,6 +187,9 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         advBody.setLayout(new BoxLayout(advBody, BoxLayout.Y_AXIS));
         advBody.setOpaque(false);
         advBody.setBorder(BorderFactory.createEmptyBorder(8, 2, 4, 2));
+        if (conversion) {
+            advBody.add(labeled("转换成功后原文件处理", sourceCleanup));
+        }
         advBody.add(labeled("已有标签内容", tagPolicy));
         advBody.add(pair(translation, romanization));
         advBody.add(row(exportCover));
@@ -190,7 +200,9 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         }
         advBody.setVisible(hasNonDefaultAdvanced);
 
-        var advToggle = UiStyle.ghostButton("高级选项（歌词附注、独立封面、M3U8 列表）",
+        var advToggle = UiStyle.ghostButton(
+                conversion ? "高级选项（原文件清理、歌词附注、独立封面、M3U8 列表）"
+                        : "高级选项（歌词附注、独立封面、M3U8 列表）",
                 hasNonDefaultAdvanced ? UiIcons.chevronDown() : UiIcons.chevronRight());
         advToggle.setHorizontalAlignment(SwingConstants.LEFT);
         advToggle.setForeground(DarkTheme.TEXT);
@@ -216,7 +228,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
             checkbox.addActionListener(event -> changed());
         }
         enrich.addActionListener(event -> refreshMetadata());
-        for (var combo : List.of(tagPolicy, coverMode, layout, conflict)) {
+        for (var combo : List.of(sourceCleanup, tagPolicy, coverMode, layout, conflict)) {
             UiStyle.comboBox(combo);
             combo.addActionListener(event -> changed());
         }
@@ -342,12 +354,23 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
     }
 
     public ProcessingOptions options() {
+        var cleanup = conversion && sourceCleanup.getSelectedItem() instanceof ProcessingOptions.SourceCleanup value
+                ? value : ProcessingOptions.SourceCleanup.KEEP;
         var value = new ProcessingOptions(tags.isSelected(), cover.isSelected(), enrich.isSelected(), tagPolicy.getSelectedIndex() == 1,
                 saveLyrics.isSelected(), embedLyrics.isSelected(), translation.isSelected(), romanization.isSelected(),
                 exportCover.isSelected(), coverMode.getSelectedIndex() == 1, playlist.isVisible() && playlist.isSelected(),
-                (ProcessingOptions.Layout) layout.getSelectedItem(), template.getText(), NcmFileIO.ConflictPolicy.values()[conflict.getSelectedIndex()]);
+                (ProcessingOptions.Layout) layout.getSelectedItem(), template.getText(),
+                NcmFileIO.ConflictPolicy.values()[conflict.getSelectedIndex()], cleanup);
         OutputPlanner.validate(value);
         return value;
+    }
+
+    public static boolean trashSupported() {
+        try {
+            return Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH);
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
     }
 
     public String validation() {

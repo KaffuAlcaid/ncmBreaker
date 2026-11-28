@@ -7,7 +7,8 @@ public record ProcessingOptions(
         boolean tags, boolean cover, boolean enrich, boolean replaceExisting,
         boolean saveLyrics, boolean embedLyrics, boolean translation, boolean romanization,
         boolean exportCover, boolean albumCover, boolean playlist,
-        Layout layout, String template, ConflictPolicy conflictPolicy
+        Layout layout, String template, ConflictPolicy conflictPolicy,
+        SourceCleanup sourceCleanup
 ) {
     public enum Layout {
         CURRENT("保持现状"), SOURCE("保留输入目录结构"), ARTIST_ALBUM("按歌手 / 专辑整理"),
@@ -17,15 +18,36 @@ public record ProcessingOptions(
         @Override public String toString() { return label; }
     }
 
+    public enum SourceCleanup {
+        KEEP("保留原 NCM 文件"),
+        TRASH("移入系统回收站"),
+        DELETE("直接删除原文件");
+        private final String label;
+        SourceCleanup(String label) { this.label = label; }
+        @Override public String toString() { return label; }
+    }
+
     public ProcessingOptions {
         layout = Objects.requireNonNull(layout);
         template = Objects.requireNonNullElse(template, "{artist}/{album}/{track} - {title}").strip();
         conflictPolicy = Objects.requireNonNull(conflictPolicy);
+        sourceCleanup = Objects.requireNonNullElse(sourceCleanup, SourceCleanup.KEEP);
+    }
+
+    public ProcessingOptions(
+            boolean tags, boolean cover, boolean enrich, boolean replaceExisting,
+            boolean saveLyrics, boolean embedLyrics, boolean translation, boolean romanization,
+            boolean exportCover, boolean albumCover, boolean playlist,
+            Layout layout, String template, ConflictPolicy conflictPolicy
+    ) {
+        this(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation, romanization,
+                exportCover, albumCover, playlist, layout, template, conflictPolicy, SourceCleanup.KEEP);
     }
 
     public static ProcessingOptions defaults() {
         return new ProcessingOptions(true, true, false, false, false, false, false, false,
-                false, false, false, Layout.CURRENT, "{artist}/{album}/{track} - {title}", ConflictPolicy.RENAME);
+                false, false, false, Layout.CURRENT, "{artist}/{album}/{track} - {title}",
+                ConflictPolicy.RENAME, SourceCleanup.KEEP);
     }
 
     public boolean needsLyrics() { return saveLyrics || embedLyrics; }
@@ -33,10 +55,10 @@ public record ProcessingOptions(
     public boolean needsTags() { return tags || cover || embedLyrics; }
     public ProcessingOptions withPlaylist(boolean enabled) {
         return new ProcessingOptions(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation,
-                romanization, exportCover, albumCover, enabled, layout, template, conflictPolicy);
+                romanization, exportCover, albumCover, enabled, layout, template, conflictPolicy, sourceCleanup);
     }
     public ProcessingOptions metadataOnly() {
         return new ProcessingOptions(false, false, true, false, false, false, false, false, false, false, false,
-                layout, template, conflictPolicy);
+                layout, template, conflictPolicy, SourceCleanup.KEEP);
     }
 }
