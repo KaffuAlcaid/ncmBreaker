@@ -1,31 +1,48 @@
 # NCM Breaker
 
-NCM Breaker 支持网易云音乐下载、歌单管理和本地 NCM 文件转换
+网易云音乐下载、歌单备份同步与本地 NCM 转换工具，提供桌面图形界面与命令行。
 
 **[下载 Windows 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-windows-x86_64.zip)** · [下载 Linux 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-linux-x86_64.tar.gz) · [通用 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1.jar) · [独立命令行 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-cli.jar) · [全部版本](https://github.com/KaffuAlcaid/ncmBreaker/releases)
 
+![NCM Breaker 音乐下载与歌单管理](docs/screenshots/music-download.png)
+
 ## 主要功能
 
-- 支持网易云扫码登录，获取当前账号的我喜欢的音乐/创建的歌单/收藏的歌单，并选择导出为 XLSX
-- 支持搜索歌曲、歌单和专辑，或通过 ID/链接获取内容，选择音质下载单曲或批量下载，为 MP3、FLAC 嵌入歌曲信息和专辑封面
-- 支持批量将 NCM 文件转换为 MP3 或 FLAC
+- **音乐与歌单下载**：支持搜索歌曲、歌单、专辑或解析链接 / ID；可选标准、极高、无损 FLAC、Hi-Res、高清臻音、超清母带、沉浸环绕声、臻音全景声等音质，下载自动校验 MD5
+- **歌单管理与增量同步**：扫码同步“喜欢的音乐”及创建 / 收藏歌单，支持读写 `.xlsx` 备份歌单；重复下载同一歌单时可对比本地差异，仅补齐缺失曲目或升级音质
+- **本地 NCM 批量转换**：支持拖拽文件或递归扫描文件夹，无损提取原始 MP3 / FLAC 音频，联网补全缺失的歌曲与专辑元数据
+- **标签、歌词与曲库整理**：支持写入音乐标签与封面、导出独立封面、保存 `.lrc` 或内嵌歌词（可选双语译文与罗马音）、生成 `.m3u8` 播放列表，并支持按 `歌手/专辑`、歌单或自定义模板归档重命名
+- **队列控制与断点恢复**：支持并发下载调节、队列暂停与失败重试；重启程序后可通过“继续上次任务”恢复未完成队列
 
 ## 开始使用
 
-Windows 解压后运行 `NcmBreaker.exe`，Linux 运行 `NcmBreaker/bin/NcmBreaker`。发行包自带 Java
+Windows 解压后运行 `NcmBreaker.exe`（首次运行若遇 Windows SmartScreen 拦截提示，点击“更多信息”→“仍要运行”），Linux 运行 `NcmBreaker/bin/NcmBreaker`。发行包已内置运行环境，无需另行安装 Java。
 
-扫码登录后，在“音乐下载”中搜索歌曲、歌单或专辑，也可切换到“链接或 ID”获取内容。选歌后选择音质与输出选项，歌单通过“导入歌单”和“导出歌单”读写 XLSX
+1. **在线下载**：右上角扫码登录后，在“音乐下载”中浏览个人歌单，或搜索 / 粘贴链接获取内容，勾选曲目后选择目标音质与归档选项；歌单可通过“导入歌单”和“导出歌单”读写 `.xlsx`。
+2. **本地转换**：在“本地转换”中添加或拖入 `.ncm` 文件及目录，可通过“转换设置”调整命名模板、封面与歌词选项（联网补全资料与获取歌词需先登录）。
+3. **数据与迁移**：程序直连网易云接口，登录状态仅保存在同目录 `session/session.json`，偏好与任务记录保存在 `config/`；升级版本时保留 `session` 和 `config` 文件夹即可。
 
-本地 NCM 在“本地转换”中添加或拖入文件，选择输出目录后点击“开始转换”，确认处理选项后执行。联网补全资料和获取歌词需要先登录
+<details>
+<summary>更多界面预览（本地转换、增量对比与整理设置）</summary>
 
-在“下载任务”中查看进度、暂停队列或重试失败任务；重新打开程序并登录原账号后，可通过“继续上次任务”恢复未完成的下载
+### 本地 NCM 批量转换
 
-登录状态保存在程序同目录的 `session/session.json`，偏好设置保存在 `config/settings.json`，下载记录保存在 `config/tasks/`。更新时保留 `session` 和 `config` 文件夹
+![本地 NCM 批量转换](docs/screenshots/local-convert.png)
+
+### 歌单下载差异对比
+
+<img src="docs/screenshots/incremental-sync.png" alt="歌单下载差异对比" width="760">
+
+### 归档命名与歌词设置
+
+<img src="docs/screenshots/conversion-options.png" alt="转换与归档设置" width="540">
+
+</details>
 
 <details>
 <summary>使用通用 JAR 与命令行</summary>
 
-安装 Java 17 或更高版本，在 JAR 所在目录打开终端
+安装 Java 17 或更高版本，在 JAR 所在目录打开终端。
 
 启动图形界面：
 
@@ -45,7 +62,7 @@ java -jar NcmBreaker-0.4.1.jar --inspect "音乐目录"
 java -jar NcmBreaker-0.4.1.jar -o "输出目录" "音乐目录"
 ```
 
-仅使用命令行时，可下载体积更小的 `NcmBreaker-0.4.1-cli.jar`，使用相同的 `--inspect`、`-o` 参数
+仅使用命令行时，可下载体积更小的 `NcmBreaker-0.4.1-cli.jar`，使用相同的 `--inspect`、`-o` 参数。
 
 </details>
 
@@ -57,8 +74,8 @@ java -jar NcmBreaker-0.4.1.jar -o "输出目录" "音乐目录"
 
 ## 许可与致谢
 
-采用 [MIT License](https://github.com/KaffuAlcaid/ncmBreaker/blob/master/LICENSE)，由 [KaffuAlcaid](https://github.com/KaffuAlcaid) 开发维护
+采用 [MIT License](https://github.com/KaffuAlcaid/ncmBreaker/blob/master/LICENSE)，由 [KaffuAlcaid](https://github.com/KaffuAlcaid) 开发维护。
 
-NCM Breaker 是独立开发的开源项目，与网易云音乐及其关联方无隶属或合作关系。请在适用法律法规和服务协议允许的范围内，处理合法取得且有权转换的文件
+NCM Breaker 是独立开发的开源项目，与网易云音乐及其关联方无隶属或合作关系。请在适用法律法规和服务协议允许的范围内，处理合法取得且有权转换的文件。
 
-感谢 [charlotte-xiao/NCM2MP3](https://github.com/charlotte-xiao/NCM2MP3) 对 NCM 格式和算法的分析，以及 [LwhJesse/Netease-Playlist-Exporter](https://github.com/LwhJesse/Netease-Playlist-Exporter) 提供的歌单获取与数据导出思路
+感谢 [charlotte-xiao/NCM2MP3](https://github.com/charlotte-xiao/NCM2MP3) 对 NCM 格式和算法的分析，以及 [LwhJesse/Netease-Playlist-Exporter](https://github.com/LwhJesse/Netease-Playlist-Exporter) 提供的歌单获取与数据导出思路。
