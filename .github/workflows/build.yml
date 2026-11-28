@@ -164,6 +164,12 @@ jobs:
       contents: write
 
     steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+
       - name: Download release assets
         uses: actions/download-artifact@v4
         with:
@@ -176,3 +182,10 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           files: release/*
+
+      - name: Publish update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          JSDMIRROR_API_KEY: ${{ secrets.JSDMIRROR_API_KEY }}
+        run: python3 scripts/publish_update.py "$RELEASE_TAG"
