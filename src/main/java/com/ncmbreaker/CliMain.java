@@ -125,7 +125,19 @@ public final class CliMain {
 
     private static void printUsage(String jarName) {
         System.out.println("用法:");
-        System.out.println("  java -jar " + jarName + " [--inspect] [-o 输出目录] <文件或目录>...");
+        System.out.println("  java -jar " + jarName + " [选项] <文件或目录>...");
+        if ("ncm-breaker.jar".equals(jarName)) {
+            System.out.println("  java -jar " + jarName + " [--gui]");
+        }
+        System.out.println();
+        System.out.println("选项:");
+        System.out.println("  -o, --output <目录>  指定输出目录（默认: ./output）");
+        System.out.println("      --inspect        仅检测并打印 NCM 容器与元数据信息，不输出音频");
+        System.out.println("  -h, --help           显示此帮助信息");
+        System.out.println("      --               结束选项解析，后续参数均视为文件或目录路径");
+        System.out.println();
+        System.out.println("说明:");
+        System.out.println("  支持同时传入多个 .ncm 文件或目录（目录会自动递归扫描）；同名输出文件自动编号。");
     }
 
     private static final class ConsoleProgress {
