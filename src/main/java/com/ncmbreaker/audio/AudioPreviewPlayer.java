@@ -23,9 +23,17 @@ import java.util.function.Consumer;
 public final class AudioPreviewPlayer implements AutoCloseable {
     public enum State { IDLE, LOADING, PLAYING, ERROR }
 
-    public record Snapshot(State state, Song song, int positionSeconds, boolean trial, String message) {
+    public record Snapshot(State state, Song song, long positionMillis, long durationMillis, boolean trial, String message) {
         public static Snapshot idle() {
-            return new Snapshot(State.IDLE, null, 0, false, "");
+            return new Snapshot(State.IDLE, null, 0, 0, false, "");
+        }
+
+        public int positionSeconds() {
+            return (int) Math.max(0, positionMillis / 1000);
+        }
+
+        public int durationSeconds() {
+            return (int) Math.max(0, durationMillis / 1000);
         }
     }
 
@@ -38,6 +46,8 @@ public final class AudioPreviewPlayer implements AutoCloseable {
     private final Timer progressTimer;
     private long generation;
     private Song currentSong;
+    private State currentState = State.IDLE;
+    private long currentDurationMillis;
     private boolean currentTrial;
     private volatile Player activePlayer;
     private volatile InputStream activeStream;
@@ -46,15 +56,22 @@ public final class AudioPreviewPlayer implements AutoCloseable {
 
     public AudioPreviewPlayer(Consumer<Snapshot> listener) {
         this.listener = Objects.requireNonNull(listener);
-        this.progressTimer = new Timer(400, event -> tickProgress());
+        this.progressTimer = new Timer(150, event -> tickProgress());
     }
 
     public synchronized Song playingSong() {
         return currentSong;
     }
 
+    public synchronized State songState(long songId) {
+        if (currentSong == null || currentSong.id() != songId || playbackThread == null) {
+            return State.IDLE;
+        }
+        return currentState;
+    }
+
     public synchronized boolean isPlaying(long songId) {
-        return currentSong != null && currentSong.id() == songId && playbackThread != null;
+        return songState(songId) != State.IDLE;
     }
 
     public void toggle(LoginSession session, Song song) {
@@ -69,13 +86,15 @@ public final class AudioPreviewPlayer implements AutoCloseable {
         if (closed || song == null) return;
         stopInternal(false);
         if (session == null || session.account() == null) {
-            notify(new Snapshot(State.ERROR, song, 0, false, "请先登录网易云账号后试听"));
+            notify(new Snapshot(State.ERROR, song, 0, 0, false, "请先登录网易云账号后试听"));
             return;
         }
         long currentGen = ++generation;
         currentSong = song;
+        currentState = State.LOADING;
+        currentDurationMillis = Math.max(0, song.durationMillis());
         currentTrial = false;
-        notify(new Snapshot(State.LOADING, song, 0, false, "正在缓冲试听…"));
+        notify(new Snapshot(State.LOADING, song, 0, currentDurationMillis, false, "正在缓冲试听…"));
 
         var worker = new Thread(() -> runPlayback(currentGen, session, song), "audio-preview");
         worker.setDaemon(true);
@@ -91,6 +110,8 @@ public final class AudioPreviewPlayer implements AutoCloseable {
         generation++;
         progressTimer.stop();
         currentSong = null;
+        currentState = State.IDLE;
+        currentDurationMillis = 0;
         currentTrial = false;
         var player = activePlayer;
         var stream = activeStream;
@@ -122,6 +143,9 @@ public final class AudioPreviewPlayer implements AutoCloseable {
                 return;
             }
             player = new Player(new BufferedInputStream(stream, 32 * 1024));
+            long resolvedDuration = preview.durationMillis() > 0
+                    ? preview.durationMillis()
+                    : Math.max(0, song.durationMillis());
             synchronized (this) {
                 if (closed || gen != generation) {
                     player.close();
@@ -130,10 +154,12 @@ public final class AudioPreviewPlayer implements AutoCloseable {
                 }
                 activeStream = stream;
                 activePlayer = player;
+                currentState = State.PLAYING;
+                currentDurationMillis = resolvedDuration;
                 currentTrial = preview.trial();
                 SwingUtilities.invokeLater(progressTimer::start);
             }
-            notify(new Snapshot(State.PLAYING, song, 0, preview.trial(), ""));
+            notify(new Snapshot(State.PLAYING, song, 0, resolvedDuration, preview.trial(), ""));
             player.play();
             synchronized (this) {
                 if (!closed && gen == generation) {
@@ -147,10 +173,12 @@ public final class AudioPreviewPlayer implements AutoCloseable {
                 if (!closed && gen == generation) {
                     progressTimer.stop();
                     currentSong = null;
+                    currentState = State.IDLE;
+                    currentDurationMillis = 0;
                     activePlayer = null;
                     activeStream = null;
                     playbackThread = null;
-                    notify(new Snapshot(State.ERROR, song, 0, false, MusicException.describe(exception)));
+                    notify(new Snapshot(State.ERROR, song, 0, 0, false, MusicException.describe(exception)));
                 }
             }
         } finally {
@@ -201,8 +229,8 @@ public final class AudioPreviewPlayer implements AutoCloseable {
             progressTimer.stop();
             return;
         }
-        int sec = Math.max(0, player.getPosition() / 1000);
-        listener.accept(new Snapshot(State.PLAYING, song, sec, currentTrial, ""));
+        long posMs = Math.max(0L, player.getPosition());
+        listener.accept(new Snapshot(State.PLAYING, song, posMs, currentDurationMillis, currentTrial, ""));
     }
 
     private void notify(Snapshot snapshot) {

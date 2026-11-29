@@ -20,6 +20,7 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
@@ -97,10 +98,10 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private final JToggleButton artistTopMode = new JToggleButton("热门歌曲", true);
     private final JToggleButton artistAlbumsMode = new JToggleButton("全部专辑");
     private final JPanel artistModeBar = UiStyle.segmentedGroup(artistTopMode, artistAlbumsMode);
-    private final JPanel previewBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-    private final JLabel previewLabel = new JLabel();
-    private final JButton stopPreviewButton = UiStyle.iconButton(UiIcons.stop(), "停止试听");
+    private final PreviewPillPanel previewBar = new PreviewPillPanel();
     private final AudioPreviewPlayer previewPlayer = new AudioPreviewPlayer(this::updatePreviewState);
+    private final Timer previewAnimTimer = new Timer(80, event -> tickPreviewAnimation());
+    private double previewAnimPhase;
     private final JLabel libraryStatus = new JLabel(" ");
     private final DownloadPanel downloads = new DownloadPanel(queue,
             task -> chooseQuality(task.song, task.context, task.options), this::outputDirectory);
@@ -625,21 +626,6 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         path.add(output, BorderLayout.CENTER);
         bar.add(path, BorderLayout.CENTER);
 
-        previewBar.setBorder(BorderFactory.createEmptyBorder(2, 10, 2, 4));
-        previewBar.putClientProperty(FlatClientProperties.STYLE,
-                "arc: 8; background: #222630; border: 1,1,1,1,#343B48");
-        previewLabel.setForeground(DarkTheme.PRIMARY_HOVER);
-        previewLabel.setFont(previewLabel.getFont().deriveFont(12f));
-        previewLabel.putClientProperty("html.disable", Boolean.TRUE);
-        stopPreviewButton.setPreferredSize(new Dimension(26, 26));
-        stopPreviewButton.addActionListener(event -> previewPlayer.stop());
-        previewBar.add(previewLabel);
-        previewBar.add(stopPreviewButton);
-        previewBar.setVisible(false);
-
-        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setOpaque(false);
-        actions.add(previewBar);
         var browse = UiStyle.button("更改目录", UiIcons.folder());
         browse.addActionListener(event -> selectDirectory());
         var settingsBtn = UiStyle.button("输出设置", UiIcons.settings());
@@ -650,6 +636,13 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         menu.add(cover);
         settingsBtn.addActionListener(event -> menu.show(settingsBtn,
                 settingsBtn.getWidth() - menu.getPreferredSize().width, -menu.getPreferredSize().height - 4));
+
+        previewBar.setTargetHeight(Math.max(32, browse.getPreferredSize().height));
+        previewBar.setVisible(false);
+
+        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        actions.setOpaque(false);
+        actions.add(previewBar);
         actions.add(browse);
         actions.add(settingsBtn);
         bar.add(actions, BorderLayout.EAST);
@@ -659,25 +652,49 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private void updatePreviewState(AudioPreviewPlayer.Snapshot snap) {
         if (closed) return;
         switch (snap.state()) {
-            case IDLE -> previewBar.setVisible(false);
-            case LOADING -> {
-                previewLabel.setForeground(DarkTheme.MUTED);
-                previewLabel.setText("正在加载试听：" + elideText(snap.song().title(), 18));
-                previewBar.setVisible(true);
+            case IDLE -> {
+                previewAnimTimer.stop();
+                previewBar.setVisible(false);
+                previewBar.revalidate();
             }
-            case PLAYING -> {
-                previewLabel.setForeground(DarkTheme.PRIMARY_HOVER);
-                var time = "%d:%02d".formatted(snap.positionSeconds() / 60, snap.positionSeconds() % 60);
-                previewLabel.setText("正在试听：" + elideText(snap.song().title(), 18)
-                        + (snap.trial() ? "（试听片段）" : "") + "  " + time);
-                previewBar.setVisible(true);
+            case LOADING, PLAYING -> {
+                previewBar.updateSnapshot(snap, previewAnimPhase);
+                if (!previewBar.isVisible()) {
+                    previewBar.setVisible(true);
+                }
+                previewBar.revalidate();
+                previewBar.repaint();
+                if (!previewAnimTimer.isRunning()) {
+                    previewAnimTimer.start();
+                }
             }
             case ERROR -> {
+                previewAnimTimer.stop();
                 previewBar.setVisible(false);
+                previewBar.revalidate();
                 showStatus("试听失败：" + snap.message());
             }
         }
         songTable.repaint();
+    }
+
+    private void tickPreviewAnimation() {
+        if (closed || !previewBar.isVisible()) {
+            previewAnimTimer.stop();
+            return;
+        }
+        previewAnimPhase += 0.34;
+        previewBar.updateAnimation(previewAnimPhase);
+        var active = previewPlayer.playingSong();
+        if (active == null) return;
+        int viewCol = songTable.convertColumnIndexToView(1);
+        if (viewCol < 0) return;
+        for (int viewRow = 0; viewRow < songTable.getRowCount(); viewRow++) {
+            if (songs.song(songTable.convertRowIndexToModel(viewRow)).id() == active.id()) {
+                songTable.repaint(songTable.getCellRect(viewRow, viewCol, false));
+                break;
+            }
+        }
     }
 
     private static String elideText(String text, int max) {
@@ -711,6 +728,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         columns.getColumn(0).setMinWidth(44);
         columns.getColumn(0).setMaxWidth(44);
         columns.getColumn(1).setMaxWidth(52);
+        columns.getColumn(1).setCellRenderer(new TrackIndexRenderer());
         columns.getColumn(2).setPreferredWidth(290);
         columns.getColumn(3).setPreferredWidth(210);
         columns.getColumn(4).setMinWidth(62);
@@ -784,6 +802,20 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
 
     private void installSongContextMenu() {
         songTable.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) {
+                if (!SwingUtilities.isLeftMouseButton(event) || event.getClickCount() != 2) return;
+                if (!songTable.isEnabled() || songsLoading || choosingBatch) return;
+                int viewRow = songTable.rowAtPoint(event.getPoint());
+                int viewCol = songTable.columnAtPoint(event.getPoint());
+                if (viewRow < 0 || viewRow >= songTable.getRowCount() || viewCol < 0) return;
+                int modelCol = songTable.convertColumnIndexToModel(viewCol);
+                if (modelCol == 0 || modelCol == 5) return;
+                var song = songs.song(songTable.convertRowIndexToModel(viewRow));
+                if (song.id() > 0) {
+                    previewPlayer.toggle(controller.session(), song);
+                }
+            }
+
             @Override public void mousePressed(MouseEvent event) { maybeShowMenu(event); }
             @Override public void mouseReleased(MouseEvent event) { maybeShowMenu(event); }
 
@@ -1519,6 +1551,33 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         }
     }
 
+    private final class TrackIndexRenderer extends DefaultTableCellRenderer {
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value,
+                boolean selected, boolean focus, int row, int column) {
+            putClientProperty("html.disable", Boolean.TRUE);
+            super.getTableCellRendererComponent(table, value, selected, false, row, column);
+            setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
+            int modelRow = table.convertRowIndexToModel(row);
+            var song = songs.song(modelRow);
+            var pState = previewPlayer.songState(song.id());
+            if (pState == AudioPreviewPlayer.State.PLAYING) {
+                setText("");
+                setIcon(UiIcons.equalizer(14, previewAnimPhase, DarkTheme.PRIMARY_HOVER));
+                setToolTipText("正在试听：" + song.title());
+            } else if (pState == AudioPreviewPlayer.State.LOADING) {
+                setText("");
+                setIcon(UiIcons.spinner(14, previewAnimPhase, DarkTheme.PRIMARY_HOVER));
+                setToolTipText("正在缓冲试听：" + song.title());
+            } else {
+                setIcon(null);
+                setForeground(selected ? DarkTheme.TEXT : DarkTheme.MUTED);
+                setToolTipText("双击试听歌曲");
+            }
+            return this;
+        }
+    }
+
     private final class SongRenderer extends JPanel implements TableCellRenderer {
         private final JLabel name = new JLabel();
         private final JLabel artist = new JLabel();
@@ -1539,13 +1598,168 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
                 boolean selected, boolean focus, int row, int column) {
             var song = (Song) value;
             boolean playing = previewPlayer.isPlaying(song.id());
-            name.setText((playing ? "▶ " : "") + song.title() + (song.detailAvailable() ? "" : "（详情暂不可用）"));
+            name.setText(song.title() + (song.detailAvailable() ? "" : "（详情暂不可用）"));
             artist.setText(song.artistText());
             name.setForeground(playing ? DarkTheme.PRIMARY_HOVER : DarkTheme.TEXT);
-            artist.setForeground(DarkTheme.MUTED);
+            artist.setForeground(playing ? new Color(0x9D, 0xA6, 0xE8) : DarkTheme.MUTED);
             setBackground(selected ? table.getSelectionBackground() : table.getBackground());
-            setToolTipText(song.title() + " — " + song.artistText());
+            setToolTipText(song.title() + " — " + song.artistText() + "（双击试听）");
             return this;
+        }
+    }
+
+    private final class PreviewPillPanel extends JPanel {
+        private final JLabel iconLabel = new JLabel();
+        private final JLabel titleLabel = new JLabel();
+        private final UiStyle.PillLabel trialBadge = new UiStyle.PillLabel(
+                "片段", new Color(0xA8, 0xB2, 0xF5), new Color(0x27, 0x2E, 0x4A));
+        private final JLabel timeLabel = new JLabel();
+        private final JButton stopButton = UiStyle.ghostButton("", UiIcons.stopSmall());
+        private AudioPreviewPlayer.State state = AudioPreviewPlayer.State.IDLE;
+        private long positionMillis;
+        private long durationMillis;
+        private double phase;
+        private int targetHeight = 32;
+
+        PreviewPillPanel() {
+            super(new GridBagLayout());
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(0, 10, 2, 4));
+
+            titleLabel.putClientProperty("html.disable", Boolean.TRUE);
+            titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 12.5f));
+
+            trialBadge.setFont(trialBadge.getFont().deriveFont(Font.BOLD, 10.5f));
+            trialBadge.setBorder(BorderFactory.createEmptyBorder(1, 5, 1, 5));
+            trialBadge.setVisible(false);
+
+            timeLabel.putClientProperty("html.disable", Boolean.TRUE);
+            timeLabel.setFont(timeLabel.getFont().deriveFont(Font.PLAIN, 11.5f));
+            timeLabel.setForeground(DarkTheme.MUTED);
+
+            stopButton.setPreferredSize(new Dimension(24, 24));
+            stopButton.setMargin(new Insets(2, 2, 2, 2));
+            stopButton.setToolTipText("停止试听");
+            stopButton.putClientProperty(FlatClientProperties.STYLE,
+                    "arc: 6; background: #00000000; foreground: #9AA2B2; hoverBackground: #2E3546; pressedBackground: #3A4358");
+            stopButton.addActionListener(event -> previewPlayer.stop());
+
+            var gbc = new GridBagConstraints();
+            gbc.gridy = 0;
+            gbc.anchor = GridBagConstraints.CENTER;
+
+            gbc.gridx = 0;
+            gbc.insets = new Insets(0, 0, 0, 7);
+            add(iconLabel, gbc);
+
+            gbc.gridx = 1;
+            gbc.insets = new Insets(0, 0, 0, 6);
+            add(titleLabel, gbc);
+
+            gbc.gridx = 2;
+            gbc.insets = new Insets(0, 0, 0, 6);
+            add(trialBadge, gbc);
+
+            gbc.gridx = 3;
+            gbc.insets = new Insets(0, 0, 0, 3);
+            add(timeLabel, gbc);
+
+            gbc.gridx = 4;
+            gbc.insets = new Insets(0, 0, 0, 0);
+            add(stopButton, gbc);
+        }
+
+        void setTargetHeight(int height) {
+            this.targetHeight = height;
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            var base = super.getPreferredSize();
+            return new Dimension(base.width, Math.max(base.height, targetHeight));
+        }
+
+        void updateSnapshot(AudioPreviewPlayer.Snapshot snap, double animPhase) {
+            this.state = snap.state();
+            this.positionMillis = snap.positionMillis();
+            this.durationMillis = snap.durationMillis();
+            this.phase = animPhase;
+
+            var song = snap.song();
+            String songTitle = song != null ? elideText(song.title(), 16) : "";
+            titleLabel.setText(songTitle);
+            setToolTipText(song == null ? null : song.title() + " — " + song.artistText());
+
+            if (state == AudioPreviewPlayer.State.LOADING) {
+                titleLabel.setForeground(new Color(0xC6, 0xCD, 0xDC));
+                trialBadge.setVisible(false);
+                timeLabel.setText("缓冲中…");
+                iconLabel.setIcon(UiIcons.spinner(14, phase, DarkTheme.PRIMARY_HOVER));
+            } else {
+                titleLabel.setForeground(DarkTheme.TEXT);
+                trialBadge.setVisible(snap.trial());
+                String pos = formatClock(snap.positionSeconds());
+                int durSec = snap.durationSeconds();
+                timeLabel.setText(durSec > 0 ? pos + " / " + formatClock(durSec) : pos);
+                iconLabel.setIcon(UiIcons.equalizer(14, phase, DarkTheme.PRIMARY_HOVER));
+            }
+        }
+
+        void updateAnimation(double animPhase) {
+            this.phase = animPhase;
+            if (state == AudioPreviewPlayer.State.LOADING) {
+                iconLabel.setIcon(UiIcons.spinner(14, phase, DarkTheme.PRIMARY_HOVER));
+            } else if (state == AudioPreviewPlayer.State.PLAYING) {
+                iconLabel.setIcon(UiIcons.equalizer(14, phase, DarkTheme.PRIMARY_HOVER));
+            }
+            repaint();
+        }
+
+        private static String formatClock(int totalSeconds) {
+            return "%d:%02d".formatted(totalSeconds / 60, totalSeconds % 60);
+        }
+
+        @Override
+        protected void paintComponent(Graphics raw) {
+            var g = (Graphics2D) raw.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+                float w = getWidth();
+                float h = getHeight();
+                var shape = new RoundRectangle2D.Float(0.5f, 0.5f, w - 1f, h - 1f, 8f, 8f);
+                g.setColor(new Color(0x1D, 0x21, 0x2C));
+                g.fill(shape);
+
+                var oldClip = g.getClip();
+                g.clip(shape);
+                float barH = 2.2f;
+                float barY = h - barH;
+                g.setColor(new Color(0x28, 0x2E, 0x3D));
+                g.fill(new RoundRectangle2D.Float(0f, barY, w, barH, 0f, 0f));
+
+                if (state == AudioPreviewPlayer.State.PLAYING && durationMillis > 0) {
+                    float ratio = Math.max(0f, Math.min(1f, (float) positionMillis / (float) durationMillis));
+                    float fillW = Math.max(3f, w * ratio);
+                    g.setColor(DarkTheme.PRIMARY_HOVER);
+                    g.fill(new RoundRectangle2D.Float(0f, barY, fillW, barH, 0f, 0f));
+                } else if (state == AudioPreviewPlayer.State.LOADING) {
+                    float segW = w * 0.28f;
+                    float travel = (float) ((phase * 0.16) % 1.0);
+                    if (travel < 0) travel += 1f;
+                    float sx = -segW + (w + segW) * travel;
+                    g.setColor(new Color(0x6E, 0x7A, 0xE2, 195));
+                    g.fill(new RoundRectangle2D.Float(sx, barY, segW, barH, 2f, 2f));
+                }
+                g.setClip(oldClip);
+
+                g.setColor(new Color(0x34, 0x3D, 0x52));
+                g.setStroke(new BasicStroke(1f));
+                g.draw(shape);
+            } finally {
+                g.dispose();
+            }
+            super.paintComponent(raw);
         }
     }
 
@@ -1553,6 +1767,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
+        previewAnimTimer.stop();
         previewPlayer.close();
         resultTimer.stop();
         batchResults.clear();

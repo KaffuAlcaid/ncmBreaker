@@ -114,6 +114,72 @@ public final class UiIcons {
         return stroke(15, null, g -> g.fill(new RoundRectangle2D.Float(3.8f, 3.8f, 7.4f, 7.4f, 2.0f, 2.0f)));
     }
 
+    public static Icon stopSmall() {
+        return stroke(13, null, g -> g.fill(new RoundRectangle2D.Float(3.1f, 3.1f, 6.8f, 6.8f, 1.8f, 1.8f)));
+    }
+
+    public static Icon equalizer(int size, double phase, Color color) {
+        return new Icon() {
+            @Override public int getIconWidth() { return size; }
+            @Override public int getIconHeight() { return size; }
+            @Override public void paintIcon(Component c, Graphics raw, int x, int y) {
+                var g = (Graphics2D) raw.create();
+                try {
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+                    g.translate(x, y);
+                    g.setColor(color != null ? color : DarkTheme.PRIMARY_HOVER);
+
+                    float barW = Math.max(2.0f, size * 0.155f);
+                    float gap = Math.max(1.9f, size * 0.145f);
+                    float totalW = barW * 3f + gap * 2f;
+                    float startX = (size - totalW) / 2f;
+                    float floorY = size - 2.0f;
+                    float maxH = size - 4.0f;
+
+                    float r1 = 0.36f + 0.62f * (0.5f + 0.5f * (float) Math.sin(phase));
+                    float r2 = 0.42f + 0.58f * (0.5f + 0.5f * (float) Math.sin(phase * 1.35 + 1.85));
+                    float r3 = 0.34f + 0.64f * (0.5f + 0.5f * (float) Math.sin(phase * 1.15 + 3.70));
+                    float[] ratios = {r1, r2, r3};
+
+                    for (int i = 0; i < 3; i++) {
+                        float h = Math.max(barW, maxH * ratios[i]);
+                        float bx = startX + i * (barW + gap);
+                        g.fill(new RoundRectangle2D.Float(bx, floorY - h, barW, h, barW, barW));
+                    }
+                } finally {
+                    g.dispose();
+                }
+            }
+        };
+    }
+
+    public static Icon spinner(int size, double phase, Color color) {
+        return new Icon() {
+            @Override public int getIconWidth() { return size; }
+            @Override public int getIconHeight() { return size; }
+            @Override public void paintIcon(Component c, Graphics raw, int x, int y) {
+                var g = (Graphics2D) raw.create();
+                try {
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+                    g.translate(x, y);
+                    Color base = color != null ? color : DarkTheme.PRIMARY_HOVER;
+                    float pad = 2.1f;
+                    float d = size - pad * 2f;
+                    g.setStroke(new BasicStroke(1.65f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.setColor(new Color(base.getRed(), base.getGreen(), base.getBlue(), 56));
+                    g.draw(new Ellipse2D.Float(pad, pad, d, d));
+                    g.setColor(base);
+                    float startDeg = (float) ((-Math.toDegrees(phase)) % 360.0);
+                    g.draw(new Arc2D.Float(pad, pad, d, d, startDeg, 110f, Arc2D.OPEN));
+                } finally {
+                    g.dispose();
+                }
+            }
+        };
+    }
+
     public static Icon folder() {
         return stroke(16, null, UiIcons::drawFolderOutline);
     }
