@@ -224,22 +224,41 @@ public final class MusicService {
         request.addProperty("ids", "[" + songId + "]");
         request.addProperty("level", "exhigh");
         request.addProperty("encodeType", "mp3");
-        var response = session.client().post("/api/song/enhance/player/url/v1", request, NeteaseClient.Protocol.EAPI);
-        success(response);
-        var items = array(response, "data");
-        if (items.isEmpty() || !items.get(0).isJsonObject()) {
-            throw new MusicException("该歌曲暂不支持在线试听");
-        }
-        var data = items.get(0).getAsJsonObject();
-        var rawUrl = text(data, "url");
+
+        JsonObject response = session.client().post("/api/song/enhance/player/url/v1", request, NeteaseClient.Protocol.WEAPI);
+        JsonObject data = firstTrackData(response);
+        String rawUrl = text(data, "url");
+
         if (rawUrl.isBlank()) {
+            var fallbackReq = new JsonObject();
+            fallbackReq.addProperty("ids", "[" + songId + "]");
+            fallbackReq.addProperty("br", 128000);
+            var fallbackResp = session.client().post("/api/song/enhance/player/url", fallbackReq, NeteaseClient.Protocol.WEAPI);
+            if (number(fallbackResp, "code") == 200) {
+                response = fallbackResp;
+                data = firstTrackData(fallbackResp);
+                rawUrl = text(data, "url");
+            }
+        }
+
+        success(response);
+        if (data.isEmpty() || rawUrl.isBlank()) {
             throw new MusicException("当前歌曲暂无可播放的试听音源");
+        }
+        var audioType = text(data, "type").toLowerCase(java.util.Locale.ROOT);
+        if (!audioType.isBlank() && !"mp3".equals(audioType)) {
+            throw new MusicException("当前试听流格式（" + audioType.toUpperCase(java.util.Locale.ROOT) + "）暂不支持直接播放");
         }
         var endpoint = com.ncmbreaker.download.AudioDownloader.endpoint(URI.create(rawUrl));
         boolean trial = (data.has("freeTrialInfo") && !data.get("freeTrialInfo").isJsonNull())
                 || (data.has("trialInfo") && !data.get("trialInfo").isJsonNull());
         long time = number(data, "time");
         return new PreviewStream(songId, endpoint, time, trial);
+    }
+
+    private static JsonObject firstTrackData(JsonObject response) {
+        var items = array(response, "data");
+        return !items.isEmpty() && items.get(0).isJsonObject() ? items.get(0).getAsJsonObject() : new JsonObject();
     }
 
     public List<Song> songs(List<Long> ids, IntConsumer progress) throws IOException, InterruptedException {
