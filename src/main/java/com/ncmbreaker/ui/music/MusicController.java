@@ -6,6 +6,7 @@ import com.ncmbreaker.netease.music.MusicModels.*;
 import com.ncmbreaker.netease.music.MusicService;
 import com.ncmbreaker.playlist.MusicLink;
 import com.ncmbreaker.playlist.PlaylistWorkbook;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.nio.file.Path;
 import java.util.List;
@@ -76,25 +77,53 @@ final class MusicController implements AutoCloseable {
         if (closed || session == null) return;
         var current = session;
         var previous = view.captureView();
+        if (type == SearchType.ARTIST) {
+            load(() -> new MusicService(current).artistProfile(id),
+                    profile -> view.showArtist(profile, previous), "正在读取歌手作品");
+            return;
+        }
         load(() -> type == SearchType.ALBUM ? new MusicService(current).album(id)
                         : new MusicService(current).playlist(id, count -> { }),
                 content -> view.showSearchCollection(content, previous), "正在读取歌曲");
     }
 
+    void loadArtistAlbums(ArtistProfile artist, int offset, MusicViewState returnSearch) {
+        if (closed || session == null) return;
+        var current = session;
+        load(() -> new MusicService(current).artistAlbums(artist.artist().id(), artist.artist().name(), offset),
+                albums -> view.showArtistAlbums(artist, albums, returnSearch), "正在读取歌手专辑");
+    }
+
+    void openAlbumFromContext(long albumId, MusicViewState origin) {
+        if (closed || session == null || albumId <= 0) return;
+        var current = session;
+        load(() -> new MusicService(current).album(albumId),
+                content -> view.showAlbumWithReturn(content, origin), "正在读取专辑歌曲");
+    }
+
     void open(String value, SearchType defaultType) {
         if (session == null) { view.showStatus("请先登录网易云账号"); return; }
-        try {
-            var link = MusicLink.parse(value, defaultType);
-            view.selectLinkType(link.type());
-            var current = session;
-            if (link.song()) {
-                load(() -> {
+        var current = session;
+        record ResolvedTarget(MusicLink link, PlaylistContent content, ArtistProfile artist) { }
+        load(() -> {
+            var link = MusicLink.resolve(value, defaultType);
+            SwingUtilities.invokeLater(() -> view.selectLinkType(link.type()));
+            return switch (link.type()) {
+                case SONG -> {
                     var songs = new MusicService(current).songs(List.of(link.id()), count -> { });
-                    return new PlaylistContent(new Playlist(0, "单曲", 1, "", Category.CREATED), songs, 1);
-                });
-            } else if (link.type() == SearchType.ALBUM) load(() -> new MusicService(current).album(link.id()));
-            else load(() -> new MusicService(current).playlist(link.id(), count -> { }));
-        } catch (MusicException exception) { view.showStatus(exception.getMessage()); }
+                    yield new ResolvedTarget(link, new PlaylistContent(new Playlist(0, "单曲", 1, "", Category.CREATED), songs, 1), null);
+                }
+                case ALBUM -> new ResolvedTarget(link, new MusicService(current).album(link.id()), null);
+                case ARTIST -> new ResolvedTarget(link, null, new MusicService(current).artistProfile(link.id()));
+                case PLAYLIST -> new ResolvedTarget(link, new MusicService(current).playlist(link.id(), count -> { }), null);
+            };
+        }, resolved -> {
+            if (resolved.artist() != null) {
+                view.showArtist(resolved.artist(), null);
+            } else if (resolved.content() != null) {
+                view.showContent(resolved.content());
+            }
+        }, "正在解析链接并读取内容");
     }
 
     void importFile(Path path) { load(() -> PlaylistWorkbook.read(path)); }

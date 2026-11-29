@@ -27,7 +27,12 @@ public final class MusicService {
         var response = post("/api/search/suggest/web", parameters, NeteaseClient.Protocol.WEAPI);
         var result = object(response, "result");
         var values = new java.util.LinkedHashSet<String>();
-        var key = switch (type) { case SONG -> "songs"; case ALBUM -> "albums"; case PLAYLIST -> "playlists"; };
+        var key = switch (type) {
+            case SONG -> "songs";
+            case ALBUM -> "albums";
+            case PLAYLIST -> "playlists";
+            case ARTIST -> "artists";
+        };
         for (var value : array(result, key)) {
             if (!value.isJsonObject()) continue;
             var item = value.getAsJsonObject(); var name = text(item, "name");
@@ -55,10 +60,12 @@ public final class MusicService {
         var songs = new ArrayList<Song>();
         var playlists = new ArrayList<PlaylistHit>();
         var albums = new ArrayList<AlbumHit>();
+        var artists = new ArrayList<ArtistHit>();
         var key = switch (type) {
             case SONG -> "songs";
             case PLAYLIST -> "playlists";
             case ALBUM -> "albums";
+            case ARTIST -> "artists";
         };
         var items = array(result, key);
         for (var value : items) {
@@ -70,13 +77,19 @@ public final class MusicService {
                 case PLAYLIST -> playlists.add(new PlaylistHit(number(item, "id"), text(item, "name"),
                         text(object(item, "creator"), "nickname"), (int) number(item, "trackCount"), text(item, "coverImgUrl")));
                 case ALBUM -> {
-                    var artists = new ArrayList<String>();
+                    var albumArtists = new ArrayList<String>();
                     for (var artist : array(item, "artists")) {
-                        if (artist.isJsonObject()) artists.add(text(artist.getAsJsonObject(), "name"));
+                        if (artist.isJsonObject()) albumArtists.add(text(artist.getAsJsonObject(), "name"));
                     }
-                    if (artists.isEmpty()) artists.add(text(object(item, "artist"), "name"));
-                    albums.add(new AlbumHit(number(item, "id"), text(item, "name"), String.join(" / ", artists),
+                    if (albumArtists.isEmpty()) albumArtists.add(text(object(item, "artist"), "name"));
+                    albums.add(new AlbumHit(number(item, "id"), text(item, "name"), String.join(" / ", albumArtists),
                             (int) number(item, "size"), text(item, "picUrl")));
+                }
+                case ARTIST -> {
+                    var cover = text(item, "picUrl");
+                    if (cover.isBlank()) cover = text(item, "img1v1Url");
+                    artists.add(new ArtistHit(number(item, "id"), text(item, "name"),
+                            (int) number(item, "albumSize"), (int) number(item, "musicSize"), cover));
                 }
             }
         }
@@ -84,12 +97,13 @@ public final class MusicService {
             case SONG -> "songCount";
             case PLAYLIST -> "playlistCount";
             case ALBUM -> "albumCount";
+            case ARTIST -> "artistCount";
         };
         int total = result.has(countKey) ? (int) Math.min(Integer.MAX_VALUE, Math.max(0, number(result, countKey))) : -1;
         boolean more = total >= 0 ? (long) offset + items.size() < total : items.size() == limit;
         if (result.has("hasMore")) more = bool(result, "hasMore");
         else if (result.has("more")) more = bool(result, "more");
-        return new SearchResult(type, query, offset, limit, total, more && !items.isEmpty(), songs, playlists, albums);
+        return new SearchResult(type, query, offset, limit, total, more && !items.isEmpty(), songs, playlists, albums, artists);
     }
 
     public List<Playlist> userPlaylists() throws IOException, InterruptedException {
@@ -155,6 +169,77 @@ public final class MusicService {
         if (songs.isEmpty() && count > 0) throw new MusicException("服务器没有返回专辑中的歌曲，请重试");
         return new PlaylistContent(new Playlist(id, text(album, "name"), count, text(album, "picUrl"), Category.CREATED),
                 songs, count, CollectionType.ALBUM);
+    }
+
+    public ArtistProfile artistProfile(long id) throws IOException, InterruptedException {
+        var response = post("/api/v1/artist/" + id, new JsonObject(), NeteaseClient.Protocol.WEAPI);
+        var artistObj = object(response, "artist");
+        if (number(artistObj, "id") != id) throw new MusicException("未找到该歌手，或当前账号无法访问");
+        var cover = text(artistObj, "picUrl");
+        if (cover.isBlank()) cover = text(artistObj, "img1v1Url");
+        var hit = new ArtistHit(id, text(artistObj, "name"),
+                (int) number(artistObj, "albumSize"), (int) number(artistObj, "musicSize"), cover);
+        var hotSongs = new ArrayList<Song>();
+        for (var item : array(response, "hotSongs")) {
+            if (item.isJsonObject() && number(item.getAsJsonObject(), "id") > 0) {
+                hotSongs.add(parseSong(item.getAsJsonObject()));
+            }
+        }
+        return new ArtistProfile(hit, hotSongs);
+    }
+
+    public SearchResult artistAlbums(long artistId, String artistName, int offset) throws IOException, InterruptedException {
+        if (offset < 0) throw new IllegalArgumentException("Negative album offset");
+        int limit = 30;
+        var params = new JsonObject();
+        params.addProperty("offset", offset);
+        params.addProperty("limit", limit);
+        params.addProperty("total", true);
+        var response = post("/api/artist/albums/" + artistId, params, NeteaseClient.Protocol.WEAPI);
+        var artistObj = object(response, "artist");
+        var resolvedName = artistName == null || artistName.isBlank() ? text(artistObj, "name") : artistName;
+        var albums = new ArrayList<AlbumHit>();
+        for (var value : array(response, "hotAlbums")) {
+            if (!value.isJsonObject()) continue;
+            var item = value.getAsJsonObject();
+            if (number(item, "id") <= 0) continue;
+            var albumArtists = new ArrayList<String>();
+            for (var ar : array(item, "artists")) {
+                if (ar.isJsonObject()) albumArtists.add(text(ar.getAsJsonObject(), "name"));
+            }
+            if (albumArtists.isEmpty()) albumArtists.add(text(object(item, "artist"), "name"));
+            if (albumArtists.isEmpty() && !resolvedName.isBlank()) albumArtists.add(resolvedName);
+            albums.add(new AlbumHit(number(item, "id"), text(item, "name"),
+                    String.join(" / ", albumArtists), (int) number(item, "size"), text(item, "picUrl")));
+        }
+        int total = artistObj.has("albumSize") ? (int) Math.max(0, number(artistObj, "albumSize")) : -1;
+        boolean more = bool(response, "more");
+        return new SearchResult(SearchType.ALBUM, resolvedName, offset, limit, total, more && !albums.isEmpty(),
+                List.of(), List.of(), albums, List.of());
+    }
+
+    public PreviewStream preview(long songId) throws IOException, InterruptedException {
+        if (session.account() == null) throw new MusicException(MusicException.Kind.AUTHORIZATION, "请先登录网易云账号");
+        var request = new JsonObject();
+        request.addProperty("ids", "[" + songId + "]");
+        request.addProperty("level", "exhigh");
+        request.addProperty("encodeType", "mp3");
+        var response = session.client().post("/api/song/enhance/player/url/v1", request, NeteaseClient.Protocol.EAPI);
+        success(response);
+        var items = array(response, "data");
+        if (items.isEmpty() || !items.get(0).isJsonObject()) {
+            throw new MusicException("该歌曲暂不支持在线试听");
+        }
+        var data = items.get(0).getAsJsonObject();
+        var rawUrl = text(data, "url");
+        if (rawUrl.isBlank()) {
+            throw new MusicException("当前歌曲暂无可播放的试听音源");
+        }
+        var endpoint = com.ncmbreaker.download.AudioDownloader.endpoint(URI.create(rawUrl));
+        boolean trial = (data.has("freeTrialInfo") && !data.get("freeTrialInfo").isJsonNull())
+                || (data.has("trialInfo") && !data.get("trialInfo").isJsonNull());
+        long time = number(data, "time");
+        return new PreviewStream(songId, endpoint, time, trial);
     }
 
     public List<Song> songs(List<Long> ids, IntConsumer progress) throws IOException, InterruptedException {

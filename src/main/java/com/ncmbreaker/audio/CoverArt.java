@@ -3,11 +3,15 @@ package com.ncmbreaker.audio;
 import com.ncmbreaker.download.AudioDownloader;
 import com.ncmbreaker.download.DownloadCancellation;
 import com.ncmbreaker.netease.music.MusicException;
+import javax.imageio.ImageIO;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 public final class CoverArt {
@@ -25,11 +29,46 @@ public final class CoverArt {
         return "";
     }
 
+    public static byte[] normalizeForEmbed(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return new byte[0];
+        var ext = extension(bytes);
+        if (".jpg".equals(ext) || ".png".equals(ext)) return bytes;
+        if (ext.isEmpty()) return new byte[0];
+        try {
+            var decoded = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (decoded == null) return new byte[0];
+            var out = new ByteArrayOutputStream(Math.max(4096, bytes.length));
+            if (ImageIO.write(decoded, "png", out)) {
+                return out.toByteArray();
+            }
+        } catch (Exception ignored) {
+        }
+        return new byte[0];
+    }
+
+    private static String stripWebpParams(String rawUrl) {
+        var trimmed = rawUrl.strip();
+        int q = trimmed.indexOf('?');
+        if (q < 0) return trimmed;
+        var base = trimmed.substring(0, q);
+        var query = trimmed.substring(q + 1);
+        var kept = new StringBuilder();
+        for (var part : query.split("&")) {
+            var lower = part.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("webp=") || lower.equals("type=webp")) continue;
+            if (!kept.isEmpty()) kept.append('&');
+            kept.append(part);
+        }
+        return kept.isEmpty() ? base : base + "?" + kept;
+    }
+
     public static byte[] load(String url, DownloadCancellation cancellation) throws Exception {
         cancellation.check();
         if (url.isBlank()) return new byte[0];
-        var endpoint = AudioDownloader.endpoint(URI.create(url));
-        var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15)).GET().build();
+        var endpoint = AudioDownloader.endpoint(URI.create(stripWebpParams(url)));
+        var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15))
+                .header("Accept", "image/jpeg,image/png,*/*;q=0.8")
+                .GET().build();
         var future = HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
         cancellation.bind(() -> future.cancel(true));
         HttpResponse<java.io.InputStream> response;

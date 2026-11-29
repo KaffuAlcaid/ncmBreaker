@@ -58,7 +58,7 @@ final class DownloadQueue extends AbstractTableModel implements AutoCloseable {
         var task = rows.get(row);
         return switch (column) {
             case 0 -> task.song.title();
-            case 1 -> task.quality.toString();
+            case 1 -> (task.actualQuality != null ? task.actualQuality : task.quality).toString();
             case 2 -> task.sourceName();
             case 3 -> task.progress;
             default -> task.status;

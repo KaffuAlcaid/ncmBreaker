@@ -25,10 +25,13 @@ import com.ncmbreaker.ui.music.MusicPanel;
 import com.ncmbreaker.ui.support.AboutDialog;
 import com.ncmbreaker.ui.support.StarInvitation;
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableCellRenderer;
+import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.event.MouseAdapter;
@@ -59,6 +62,7 @@ public final class MainWindow extends JFrame {
     private final AppSettingsStore settings = new AppSettingsStore();
     private final NcmFileIO fileIO = new NcmFileIO();
     private final FileTableModel tableModel = new FileTableModel();
+    private final TableRowSorter<FileTableModel> fileSorter = new TableRowSorter<>(tableModel);
     private final Set<Path> knownPaths = new HashSet<>();
 
     private final JButton addFilesButton = UiStyle.button("添加文件", UiIcons.filePlus());
@@ -69,6 +73,7 @@ public final class MainWindow extends JFrame {
     private final JButton emptyDetectNeteaseButton = UiStyle.button("扫描网易云目录", UiIcons.musicFolder());
     private final JButton emptyOptionsButton = UiStyle.ghostButton("转换设置", UiIcons.settings());
     private final JButton selectionButton = UiStyle.button("批量选择", UiIcons.chevronDown());
+    private final JTextField conversionFilter = UiStyle.searchField("筛选文件、格式或状态…");
     private final JButton exportCoverButton = UiStyle.ghostButton("导出封面", UiIcons.image());
     private final JButton removeButton = UiStyle.ghostButton("移除所选", UiIcons.trash());
     private final JButton clearButton = UiStyle.ghostButton("清空列表", null);
@@ -299,8 +304,11 @@ public final class MainWindow extends JFrame {
         left.add(selectionButton);
         toolbar.add(left, BorderLayout.WEST);
 
-        var right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        var right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         right.setOpaque(false);
+        conversionFilter.setName("conversion.filter");
+        conversionFilter.setPreferredSize(new Dimension(210, 34));
+        right.add(conversionFilter);
         right.add(exportCoverButton);
         right.add(removeButton);
         right.add(clearButton);
@@ -449,8 +457,26 @@ public final class MainWindow extends JFrame {
             }
         };
         UiStyle.table(result, 46);
+        result.setRowSorter(fileSorter);
+        fileSorter.setSortable(0, false);
+        fileSorter.setComparator(1, Comparator.comparing(
+                (FileEntry entry) -> entry.source.getFileName().toString(), String.CASE_INSENSITIVE_ORDER));
+        for (int col : new int[]{2, 3, 4}) {
+            fileSorter.setComparator(col, String.CASE_INSENSITIVE_ORDER);
+        }
+
         result.setDefaultRenderer(FileEntry.class, new FileRenderer());
         result.setDefaultRenderer(RowState.class, new StatusRenderer());
+        result.getColumnModel().getColumn(5).setCellRenderer(new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable tbl, Object value, boolean sel, boolean foc, int r, int c) {
+                putClientProperty("html.disable", Boolean.TRUE);
+                super.getTableCellRendererComponent(tbl, value instanceof Long bytes ? formatBytes(bytes) : "", sel, false, r, c);
+                setForeground(sel ? tbl.getSelectionForeground() : DarkTheme.TEXT);
+                setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
+                return this;
+            }
+        });
 
         var badgeRenderer = new FormatBadgeRenderer();
         result.getColumnModel().getColumn(3).setCellRenderer(badgeRenderer);
@@ -468,12 +494,65 @@ public final class MainWindow extends JFrame {
         UiStyle.installHeaderCheckBox(
                 result,
                 0,
-                tableModel::allSelectableChecked,
-                () -> !busy() && tableModel.hasConvertible(),
-                tableModel::toggleAll
+                this::allVisibleSelectableChecked,
+                () -> !busy() && hasVisibleConvertible(),
+                this::toggleVisibleSelectable
         );
+        conversionFilter.getDocument().addDocumentListener(new DocumentListener() {
+            private void applyFilter() {
+                var query = conversionFilter.getText().strip().toLowerCase(Locale.ROOT);
+                fileSorter.setRowFilter(query.isEmpty() ? null : new RowFilter<>() {
+                    @Override
+                    public boolean include(Entry<? extends FileTableModel, ? extends Integer> item) {
+                        var entry = tableModel.entryAt(item.getIdentifier());
+                        var meta = entry.inspection.metadata();
+                        var haystack = (entry.source.getFileName() + " "
+                                + entry.inspection.profile() + " "
+                                + entry.inspection.audioFormat() + " "
+                                + entry.inspection.coverFormat() + " "
+                                + entry.state.text + " "
+                                + (entry.message == null ? "" : entry.message) + " "
+                                + (meta == null ? "" : meta.title() + " " + meta.artistDisplay() + " " + meta.album()))
+                                .toLowerCase(Locale.ROOT);
+                        return haystack.contains(query);
+                    }
+                });
+                result.getTableHeader().repaint();
+                updateSummary();
+            }
+            @Override public void insertUpdate(DocumentEvent event) { applyFilter(); }
+            @Override public void removeUpdate(DocumentEvent event) { applyFilter(); }
+            @Override public void changedUpdate(DocumentEvent event) { applyFilter(); }
+        });
         installTableContextMenu(result);
         return result;
+    }
+
+    private List<FileEntry> visibleSelectableEntries() {
+        if (table == null) return List.of();
+        var list = new ArrayList<FileEntry>(table.getRowCount());
+        for (int viewRow = 0; viewRow < table.getRowCount(); viewRow++) {
+            var entry = tableModel.entryAt(table.convertRowIndexToModel(viewRow));
+            if (entry.canConvert()) list.add(entry);
+        }
+        return list;
+    }
+
+    private boolean hasVisibleConvertible() {
+        return !visibleSelectableEntries().isEmpty();
+    }
+
+    private boolean allVisibleSelectableChecked() {
+        var visible = visibleSelectableEntries();
+        return !visible.isEmpty() && visible.stream().allMatch(entry -> entry.selected);
+    }
+
+    private void toggleVisibleSelectable() {
+        var visible = visibleSelectableEntries();
+        boolean select = visible.stream().anyMatch(entry -> !entry.selected);
+        visible.forEach(entry -> entry.selected = select);
+        tableModel.refresh();
+        updateControls();
     }
 
     private void installTableContextMenu(JTable targetTable) {
@@ -839,6 +918,8 @@ public final class MainWindow extends JFrame {
     }
 
     private void clearEntries() {
+        conversionFilter.setText("");
+        fileSorter.setSortKeys(null);
         tableModel.clear();
         knownPaths.clear();
         table.getTableHeader().repaint();
@@ -921,6 +1002,8 @@ public final class MainWindow extends JFrame {
         emptyAddFolderButton.setEnabled(!busy);
         emptyDetectNeteaseButton.setEnabled(!busy);
         emptyOptionsButton.setEnabled(!busy);
+        conversionFilter.setVisible(hasRows);
+        conversionFilter.setEnabled(hasRows);
         removeButton.setEnabled(!busy && tableModel.hasSelected());
         clearButton.setEnabled(!busy && hasRows);
         selectionButton.setEnabled(!busy && hasRows);
@@ -963,6 +1046,9 @@ public final class MainWindow extends JFrame {
             return;
         }
         var summary = "已选 " + selected.size() + " / " + entries.size() + " 个";
+        if (table != null && !conversionFilter.getText().isBlank()) {
+            summary += "（筛选显示 " + table.getRowCount() + " 个）";
+        }
         if (success > 0 || failed > 0) {
             summary += "  ·  完成 " + success + (failed > 0 ? "，失败 " + failed : "");
         } else if (scanWorker != null || detectWorker != null) {
@@ -1053,6 +1139,7 @@ public final class MainWindow extends JFrame {
             return switch (column) {
                 case 0 -> Boolean.class;
                 case 1 -> FileEntry.class;
+                case 5 -> Long.class;
                 case 6 -> RowState.class;
                 default -> String.class;
             };
@@ -1072,7 +1159,7 @@ public final class MainWindow extends JFrame {
                 case 2 -> entry.inspection.profile().toString();
                 case 3 -> entry.inspection.audioFormat().toUpperCase(Locale.ROOT);
                 case 4 -> entry.inspection.coverFormat().isBlank() ? "—" : entry.inspection.coverFormat().toUpperCase(Locale.ROOT);
-                case 5 -> formatBytes(entry.inspection.sourceSize());
+                case 5 -> entry.inspection.sourceSize();
                 case 6 -> entry.state;
                 default -> "";
             };

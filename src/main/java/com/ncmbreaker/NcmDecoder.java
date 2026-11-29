@@ -92,6 +92,16 @@ public final class NcmDecoder {
         if (header.length >= 4 && header[0] == 'f' && header[1] == 'L' && header[2] == 'a' && header[3] == 'C') {
             return "flac";
         }
+        if (header.length >= 12 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p') {
+            return "m4a";
+        }
+        if (header.length >= 4 && header[0] == 'O' && header[1] == 'g' && header[2] == 'g' && header[3] == 'S') {
+            return "ogg";
+        }
+        if (header.length >= 12 && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                && header[8] == 'W' && header[9] == 'A' && header[10] == 'V' && header[11] == 'E') {
+            return "wav";
+        }
         if (header.length >= 2 && (header[0] & 0xff) == 0xff && (header[1] & 0xe0) == 0xe0) {
             return "mp3";
         }
@@ -114,6 +124,16 @@ public final class NcmDecoder {
                 && (header[1] & 0xff) == 0xd8
                 && (header[2] & 0xff) == 0xff) {
             return "jpeg";
+        }
+        if (header.length >= 6 && header[0] == 'G' && header[1] == 'I' && header[2] == 'F') {
+            return "gif";
+        }
+        if (header.length >= 2 && header[0] == 'B' && header[1] == 'M') {
+            return "bmp";
+        }
+        if (header.length >= 12 && header[0] == 'R' && header[1] == 'I'
+                && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P') {
+            return "webp";
         }
         return "unknown";
     }

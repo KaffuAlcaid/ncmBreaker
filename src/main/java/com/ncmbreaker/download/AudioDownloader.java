@@ -1,5 +1,6 @@
 package com.ncmbreaker.download;
 
+import com.ncmbreaker.NcmFileIO;
 import com.ncmbreaker.netease.music.MusicException;
 import com.ncmbreaker.netease.music.MusicModels.AuthorizedDownload;
 import com.ncmbreaker.audio.AudioProcessingService;
@@ -50,7 +51,7 @@ public final class AudioDownloader {
         var prepared = processing.prepare(metadata, options, cancellation);
         var declared = authorization.declaredFormat().toLowerCase(Locale.ROOT);
         if (options.conflictPolicy() == com.ncmbreaker.NcmFileIO.ConflictPolicy.SKIP
-                && java.util.Set.of("mp3", "flac", "m4a", "ogg", "ncm").contains(declared)) {
+                && java.util.Set.of("mp3", "flac", "m4a", "ogg", "wav").contains(declared)) {
             var target = OutputPlanner.path(context, prepared.metadata(), authorization.actual().toString(), declared, options);
             if (Files.isRegularFile(target)) return new AudioResult(target, declared, 0, prepared.metadata(),
                     AudioResult.Outcome.SKIPPED, java.util.List.of(), prepared.warnings());
@@ -64,10 +65,34 @@ public final class AudioDownloader {
             String format;
             try (var input = Files.newInputStream(temporary)) { format = format(input.readNBytes(16)); }
             if (format == null) throw new MusicException(MusicException.Kind.FORMAT, "下载内容的音频格式暂不受支持，文件未保存");
+            if ("ncm".equals(format)) {
+                stage.accept("正在解密 NCM 容器");
+                var ncmIO = new NcmFileIO();
+                var inspection = ncmIO.inspect(temporary);
+                if (!inspection.convertible()) {
+                    throw new MusicException(MusicException.Kind.FORMAT, "下载返回的 NCM 容器无法解析：" + inspection.detail());
+                }
+                if (inspection.metadata() != null) {
+                    prepared = new AudioProcessingService.Prepared(
+                            prepared.metadata().fillMissing(TrackMetadata.fromNcm(inspection.metadata())),
+                            prepared.lyrics(),
+                            prepared.warnings()
+                    );
+                }
+                var finalPrepared = prepared;
+                try (var decoded = ncmIO.decodeAudio(temporary, context.directory(), options.needsCover(),
+                        (done, total) -> cancellation.check())) {
+                    stage.accept(options.needsTags() ? "正在写入歌曲信息" : "正在保存文件");
+                    return processing.save(decoded.file(), decoded.format(), decoded.audioBytes(), finalPrepared, decoded.cover(),
+                            context, authorization.actual().toString(), options, cancellation,
+                            (source, target) -> listener.beforeMove(source, target, finalPrepared.metadata()));
+                }
+            }
+            var finalPrepared = prepared;
             stage.accept(options.needsTags() ? "正在写入歌曲信息" : "正在保存文件");
-            return processing.save(temporary, format, authorization.bytes(), prepared, new byte[0], context,
+            return processing.save(temporary, format, authorization.bytes(), finalPrepared, new byte[0], context,
                     authorization.actual().toString(), options, cancellation,
-                    (source, target) -> listener.beforeMove(source, target, prepared.metadata()));
+                    (source, target) -> listener.beforeMove(source, target, finalPrepared.metadata()));
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -183,6 +208,8 @@ public final class AudioDownloader {
                 && (header[1] & 6) != 0 && (header[2] & 240) != 0 && (header[2] & 240) != 240) return "mp3";
         if (header.length >= 12 && new String(header, 4, 4, StandardCharsets.US_ASCII).equals("ftyp")) return "m4a";
         if (header.length >= 4 && new String(header, 0, 4, StandardCharsets.US_ASCII).equals("OggS")) return "ogg";
+        if (header.length >= 12 && new String(header, 0, 4, StandardCharsets.US_ASCII).equals("RIFF")
+                && new String(header, 8, 4, StandardCharsets.US_ASCII).equals("WAVE")) return "wav";
         return null;
     }
 

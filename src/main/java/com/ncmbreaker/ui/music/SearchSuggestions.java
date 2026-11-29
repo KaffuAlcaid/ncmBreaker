@@ -5,6 +5,7 @@ import com.ncmbreaker.app.AppSettingsStore;
 import com.ncmbreaker.netease.auth.LoginSession;
 import com.ncmbreaker.netease.music.MusicModels.SearchType;
 import com.ncmbreaker.netease.music.MusicService;
+import com.ncmbreaker.playlist.MusicLink;
 import com.ncmbreaker.ui.UiIcons;
 import com.ncmbreaker.ui.UiStyle;
 import javax.swing.*;
@@ -173,7 +174,7 @@ final class SearchSuggestions implements AutoCloseable {
         if (!field.hasFocus()) return;
 
         var raw = field.getText().strip();
-        if (raw.contains("music.163.com")) return;
+        if (MusicLink.looksLikeLinkInput(raw)) return;
 
         if (raw.matches("[1-9][0-9]{3,18}")) {
             model.addElement(new Item(raw, Kind.DIRECT_ID));
@@ -199,7 +200,7 @@ final class SearchSuggestions implements AutoCloseable {
         var account = session.get();
         var selectedType = type.get();
         var query = field.getText().strip();
-        if (query.isEmpty() || query.contains("music.163.com") || query.startsWith("#")) return;
+        if (query.isEmpty() || MusicLink.looksLikeLinkInput(query) || query.startsWith("#")) return;
 
         worker = new SwingWorker<>() {
             @Override protected List<String> doInBackground() throws Exception {

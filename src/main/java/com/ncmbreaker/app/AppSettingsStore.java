@@ -29,7 +29,7 @@ public final class AppSettingsStore implements AutoCloseable {
 
     public enum Option {
         CONVERSION_TAGS(true), CONVERSION_COVER(true), DOWNLOAD_TAGS(true), DOWNLOAD_COVER(true),
-        PLAYLIST_DIRECTORIES(false);
+        PLAYLIST_DIRECTORIES(false), QUALITY_FALLBACK(true);
         private final boolean defaultValue;
         Option(boolean defaultValue) { this.defaultValue = defaultValue; }
     }

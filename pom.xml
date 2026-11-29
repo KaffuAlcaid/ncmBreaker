@@ -41,6 +41,11 @@
             <artifactId>flatlaf</artifactId>
             <version>3.5.4</version>
         </dependency>
+        <dependency>
+            <groupId>javazoom</groupId>
+            <artifactId>jlayer</artifactId>
+            <version>1.0.1</version>
+        </dependency>
     </dependencies>
     <build>
         <finalName>ncm-breaker</finalName>
@@ -64,6 +69,13 @@
                                     <groupId>net.jthink</groupId>
                                     <artifactId>jaudiotagger</artifactId>
                                     <version>3.0.1</version>
+                                    <classifier>sources</classifier>
+                                    <outputDirectory>${project.build.directory}/dependency-sources/META-INF/licenses</outputDirectory>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>javazoom</groupId>
+                                    <artifactId>jlayer</artifactId>
+                                    <version>1.0.1</version>
                                     <classifier>sources</classifier>
                                     <outputDirectory>${project.build.directory}/dependency-sources/META-INF/licenses</outputDirectory>
                                 </artifactItem>

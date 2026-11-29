@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
 final class BatchDownloadDialog extends JDialog {
     record Selection(AudioQuality quality, DownloadManager.Destination destination, ProcessingOptions options,
                      Map<Long, TrackMetadata> metadata, AudioProcessingService processing,
-                     List<Song> songs, Map<Long, AudioResult> existing) { }
+                     List<Song> songs, Map<Long, AudioResult> existing, boolean allowFallback) { }
     private SwingWorker<?, ?> worker;
 
     BatchDownloadDialog(Window owner, DownloadManager.Source source, List<Song> songs, List<Song> order, DownloadManager.Source original,
@@ -78,7 +78,17 @@ final class BatchDownloadDialog extends JDialog {
         quality.setSelectedItem(store.batchQuality());
         UiStyle.comboBox(quality);
         qualityRow.add(quality, BorderLayout.CENTER);
-        summaryCard.add(qualityRow, BorderLayout.SOUTH);
+
+        var fallback = new JCheckBox("所选音质不可用时自动回退至最高可用音质",
+                store.option(AppSettingsStore.Option.QUALITY_FALLBACK));
+        fallback.setName("batch.qualityFallback");
+        fallback.setOpaque(false);
+
+        var qualityBlock = new JPanel(new BorderLayout(0, 8));
+        qualityBlock.setOpaque(false);
+        qualityBlock.add(qualityRow, BorderLayout.NORTH);
+        qualityBlock.add(fallback, BorderLayout.SOUTH);
+        summaryCard.add(qualityBlock, BorderLayout.SOUTH);
         root.add(summaryCard, BorderLayout.NORTH);
 
         var previews = new ArrayList<ProcessingOptionsPanel.PreviewItem>();
@@ -174,9 +184,10 @@ final class BatchDownloadDialog extends JDialog {
                         }
                         store.setProcessing(false, options);
                         store.setDirectory(AppSettingsStore.Directory.DOWNLOAD_OUTPUT, directory);
+                        store.setOption(AppSettingsStore.Option.QUALITY_FALLBACK, fallback.isSelected());
                         onDownload.accept(new Selection(selectedQuality, new DownloadManager.Destination(directory,
                                 options.layout() == ProcessingOptions.Layout.PLAYLIST, directory), options, metadata, preparation,
-                                selectedSongs, existing));
+                                selectedSongs, existing, fallback.isSelected()));
                         dispose();
                     } catch (Exception exception) {
                         status.setForeground(DarkTheme.DANGER);

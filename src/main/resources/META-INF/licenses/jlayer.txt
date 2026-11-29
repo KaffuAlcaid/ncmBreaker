@@ -1,0 +1,14 @@
+JLayer 1.0.1
+Project: http://www.javazoom.net/javalayer/javalayer.html
+Maven coordinates: javazoom:jlayer:1.0.1
+Authors: JavaZOOM and contributors.
+
+This library is licensed under the GNU Lesser General Public License,
+version 2.1 or, at your option, any later version. See lgpl-2.1.txt.
+
+The unmodified library is included under its original Java package names.
+Its corresponding source is included in jlayer-1.0.1-sources.jar in this
+directory. The application source and Maven build configuration are available
+at https://github.com/KaffuAlcaid/ncmBreaker. The library can be modified and
+the application rebuilt with that version. The application's MIT license
+permits these modifications and redistribution.

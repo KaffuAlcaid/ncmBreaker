@@ -99,6 +99,21 @@ public final class UiIcons {
         });
     }
 
+    public static Icon play() {
+        return stroke(15, null, g -> {
+            var tri = new Path2D.Float();
+            tri.moveTo(4.5f, 3.0f);
+            tri.lineTo(12.2f, 7.5f);
+            tri.lineTo(4.5f, 12.0f);
+            tri.closePath();
+            g.draw(tri);
+        });
+    }
+
+    public static Icon stop() {
+        return stroke(15, null, g -> g.fill(new RoundRectangle2D.Float(3.8f, 3.8f, 7.4f, 7.4f, 2.0f, 2.0f)));
+    }
+
     public static Icon folder() {
         return stroke(16, null, UiIcons::drawFolderOutline);
     }

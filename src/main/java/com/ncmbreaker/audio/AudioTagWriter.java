@@ -9,13 +9,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import static com.ncmbreaker.audio.AudioResult.WarningCode.*;
 
 public final class AudioTagWriter {
+    private static final Set<String> TAGGABLE_FORMATS = Set.of("flac", "mp3", "m4a", "ogg", "wav");
+
     static {
         AudioFileIO.getDefaultAudioFileIO();
     }
+
     @FunctionalInterface public interface CoverSource { byte[] load() throws Exception; }
     private AudioTagWriter() { }
 
@@ -24,7 +28,7 @@ public final class AudioTagWriter {
                                DownloadCancellation cancellation, List<AudioResult.Warning> warnings) throws Exception {
         if (!options.needsTags() && !options.exportCover()) return new byte[0];
         byte[] selectedCover = containerCover;
-        if (!format.equals("flac") && !format.equals("mp3")) {
+        if (!TAGGABLE_FORMATS.contains(format)) {
             if (options.needsTags()) warnings.add(new AudioResult.Warning(TAGS, "此格式已保存，标签保持原样"));
             if (options.exportCover()) selectedCover = loadCover(containerCover, coverSource, cancellation, warnings);
             return selectedCover;
@@ -54,15 +58,19 @@ public final class AudioTagWriter {
                 selectedCover = usable && !options.replaceExisting() ? existingBytes
                         : loadCover(containerCover, coverSource, cancellation, warnings);
                 if (selectedCover.length == 0 && usable) selectedCover = existingBytes;
-                if (options.cover() && selectedCover.length > 0 && (!usable || options.replaceExisting())
-                        && !java.util.Arrays.equals(selectedCover, existingBytes)) {
-                    coverFile = Files.createTempFile(source.getParent(), ".ncm-breaker-cover-", CoverArt.extension(selectedCover));
-                    Files.write(coverFile, selectedCover);
-                    var artwork = ArtworkFactory.createArtworkFromFile(coverFile.toFile());
-                    artwork.setPictureType(3);
-                    tag.deleteArtworkField();
-                    tag.setField(artwork);
-                    changed = true;
+                if (options.cover() && selectedCover.length > 0 && (!usable || options.replaceExisting())) {
+                    var embedBytes = CoverArt.normalizeForEmbed(selectedCover);
+                    if (embedBytes.length == 0) {
+                        warnings.add(new AudioResult.Warning(COVER, "封面图片格式暂不支持内嵌，已跳过封面写入"));
+                    } else if (!java.util.Arrays.equals(embedBytes, existingBytes)) {
+                        coverFile = Files.createTempFile(source.getParent(), ".ncm-breaker-cover-", CoverArt.extension(embedBytes));
+                        Files.write(coverFile, embedBytes);
+                        var artwork = ArtworkFactory.createArtworkFromFile(coverFile.toFile());
+                        artwork.setPictureType(3);
+                        tag.deleteArtworkField();
+                        tag.setField(artwork);
+                        changed = true;
+                    }
                 }
             }
             cancellation.check();
@@ -85,7 +93,11 @@ public final class AudioTagWriter {
     private static boolean set(Tag tag, FieldKey field, boolean replace, String... values) throws Exception {
         var usable = java.util.Arrays.stream(values).filter(value -> value != null && !value.isBlank()).toArray(String[]::new);
         if (usable.length == 0 || (!replace && !tag.getFirst(field).isBlank())) return false;
-        tag.setField(field, usable);
+        try {
+            tag.setField(field, usable);
+        } catch (RuntimeException exception) {
+            tag.setField(field, String.join(" / ", usable));
+        }
         return true;
     }
 

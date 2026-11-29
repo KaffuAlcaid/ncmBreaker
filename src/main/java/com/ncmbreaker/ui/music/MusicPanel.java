@@ -1,9 +1,11 @@
 package com.ncmbreaker.ui.music;
 
+import com.formdev.flatlaf.FlatClientProperties;
 import com.ncmbreaker.DarkTheme;
 import com.ncmbreaker.app.AppSettingsStore;
 import com.ncmbreaker.app.AppSettingsStore.Directory;
 import com.ncmbreaker.app.AppSettingsStore.Option;
+import com.ncmbreaker.audio.AudioPreviewPlayer;
 import com.ncmbreaker.audio.OutputPlanner;
 import com.ncmbreaker.audio.ProcessingOptions;
 import com.ncmbreaker.download.DownloadManager;
@@ -21,6 +23,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.ItemEvent;
 import java.awt.event.MouseAdapter;
@@ -73,7 +76,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private final JToggleButton single = new JToggleButton("歌曲", true);
     private final JToggleButton playlistLink = new JToggleButton("歌单");
     private final JToggleButton albumLink = new JToggleButton("专辑");
-    private final JTextField link = UiStyle.searchField("搜索歌曲、歌手，或粘贴网易云链接 / #ID");
+    private final JToggleButton artistLink = new JToggleButton("歌手");
+    private final JTextField link = UiStyle.searchField("搜索歌曲、歌手，或粘贴网易云链接 / 分享口令 / #ID");
     private final JTextField filter = UiStyle.searchField("筛选列表内歌曲…");
     private final JTextField output = new JTextField();
     private final JCheckBoxMenuItem tags = new JCheckBoxMenuItem("写入歌曲标签", true);
@@ -90,6 +94,13 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private final JPanel selectionSummaryWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
     private final JButton returnPlaylist = UiStyle.ghostButton("返回原歌单", UiIcons.arrowLeft());
     private final JButton returnResults = UiStyle.ghostButton("返回搜索结果", UiIcons.arrowLeft());
+    private final JToggleButton artistTopMode = new JToggleButton("热门歌曲", true);
+    private final JToggleButton artistAlbumsMode = new JToggleButton("全部专辑");
+    private final JPanel artistModeBar = UiStyle.segmentedGroup(artistTopMode, artistAlbumsMode);
+    private final JPanel previewBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+    private final JLabel previewLabel = new JLabel();
+    private final JButton stopPreviewButton = UiStyle.iconButton(UiIcons.stop(), "停止试听");
+    private final AudioPreviewPlayer previewPlayer = new AudioPreviewPlayer(this::updatePreviewState);
     private final JLabel libraryStatus = new JLabel(" ");
     private final DownloadPanel downloads = new DownloadPanel(queue,
             task -> chooseQuality(task.song, task.context, task.options), this::outputDirectory);
@@ -100,6 +111,9 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private List<Playlist> playlists = List.of();
     private PlaylistContent currentContent;
     private SearchResult searchResult;
+    private ArtistProfile currentArtist;
+    private boolean showingArtistAlbums;
+    private boolean changingArtistMode;
     private MusicViewState returnSearch;
     private MusicViewState returnView;
     private DownloadManager.Source retrySource;
@@ -177,6 +191,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
 
     public void setSession(LoginSession session) {
         if (closed) return;
+        previewPlayer.stop();
         queue.manager.setSession(session);
         batchResults.clear();
         resultTimer.stop();
@@ -195,8 +210,9 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         single.setName("music.single");
         playlistLink.setName("music.playlist");
         albumLink.setName("music.album");
-        var segmented = UiStyle.segmentedGroup(single, playlistLink, albumLink);
-        for (var mode : new JToggleButton[]{single, playlistLink, albumLink}) {
+        artistLink.setName("music.artist");
+        var segmented = UiStyle.segmentedGroup(single, playlistLink, albumLink, artistLink);
+        for (var mode : new JToggleButton[]{single, playlistLink, albumLink, artistLink}) {
             mode.addItemListener(event -> {
                 updateLinkType();
                 if (!changingLookup && event.getStateChange() == ItemEvent.SELECTED
@@ -221,7 +237,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         link.getDocument().addDocumentListener(new DocumentListener() {
             private void update() {
                 var text = link.getText().strip();
-                if (text.contains("music.163.com")) {
+                if (MusicLink.looksLikeLinkInput(text) && !text.toLowerCase(Locale.ROOT).contains("163cn.tv")) {
                     try {
                         selectLinkType(MusicLink.parse(text).type());
                     } catch (MusicException ignored) {
@@ -240,8 +256,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     }
 
     private static boolean isDirectLinkInput(String raw) {
-        var text = raw.strip();
-        return text.contains("music.163.com") || text.matches("#[1-9][0-9]*");
+        return MusicLink.looksLikeLinkInput(raw);
     }
 
     private void updateOpenButtonLabel() {
@@ -253,11 +268,14 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
             case SONG -> single;
             case PLAYLIST -> playlistLink;
             case ALBUM -> albumLink;
+            case ARTIST -> artistLink;
         };
     }
 
     private SearchType lookupType() {
-        return albumLink.isSelected() ? SearchType.ALBUM : single.isSelected() ? SearchType.SONG : SearchType.PLAYLIST;
+        if (artistLink.isSelected()) return SearchType.ARTIST;
+        if (albumLink.isSelected()) return SearchType.ALBUM;
+        return single.isSelected() ? SearchType.SONG : SearchType.PLAYLIST;
     }
 
     void selectLinkType(SearchType type) {
@@ -273,9 +291,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private void submitLookup() {
         if (suggestions != null) suggestions.hide();
         var raw = link.getText().strip();
-        if (raw.startsWith("#") && raw.substring(1).matches("[1-9][0-9]*")) {
-            controller.open(raw.substring(1), lookupType());
-        } else if (raw.contains("music.163.com")) {
+        if (MusicLink.looksLikeLinkInput(raw)) {
             controller.open(raw, lookupType());
         } else {
             settings.rememberSearch(lookupType(), raw);
@@ -287,9 +303,10 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         if (suggestions != null) suggestions.hide();
         var type = lookupType();
         UiStyle.searchHint(link, switch (type) {
-            case SONG -> "搜索歌曲、歌手，或粘贴网易云链接 / #ID";
-            case PLAYLIST -> "搜索歌单关键词，或粘贴歌单链接 / #ID";
-            case ALBUM -> "搜索专辑关键词，或粘贴专辑链接 / #ID";
+            case SONG -> "搜索歌曲、歌手，或粘贴分享口令 / 网易云链接 / #ID";
+            case PLAYLIST -> "搜索歌单关键词，或粘贴歌单分享口令 / 链接 / #ID";
+            case ALBUM -> "搜索专辑关键词，或粘贴专辑分享口令 / 链接 / #ID";
+            case ARTIST -> "搜索歌手姓名，或粘贴歌手主页链接 / #ID";
         });
         updateOpenButtonLabel();
     }
@@ -463,9 +480,22 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         });
         returnPlaylist.setVisible(false);
         returnResults.setVisible(false);
+        artistModeBar.setVisible(false);
+
+        artistTopMode.addItemListener(event -> {
+            if (!changingArtistMode && event.getStateChange() == ItemEvent.SELECTED && currentArtist != null) {
+                showArtist(currentArtist, returnSearch);
+            }
+        });
+        artistAlbumsMode.addItemListener(event -> {
+            if (!changingArtistMode && event.getStateChange() == ItemEvent.SELECTED && currentArtist != null) {
+                controller.loadArtistAlbums(currentArtist, 0, returnSearch);
+            }
+        });
 
         leftActions.add(returnResults);
         leftActions.add(returnPlaylist);
+        leftActions.add(artistModeBar);
         leftActions.add(downloadAll);
         leftActions.add(downloadSelected);
         leftActions.add(export);
@@ -520,7 +550,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     }
 
     private void updateRightCardVisibility() {
-        boolean showWelcome = controller.session() == null && currentContent == null && searchResult == null;
+        boolean showWelcome = controller.session() == null && currentContent == null
+                && searchResult == null && currentArtist == null;
         ((CardLayout) rightCards.getLayout()).show(rightCards, showWelcome ? "welcome" : "workspace");
     }
 
@@ -560,7 +591,12 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private void changeSearchPage(int direction) {
         if (searchResult == null || songsLoading) return;
         if (direction < 0 && searchResult.offset() == 0 || direction > 0 && !searchResult.hasMore()) return;
-        controller.search(searchResult.query(), searchResult.type(), Math.max(0, searchResult.offset() + direction * searchResult.limit()));
+        int nextOffset = Math.max(0, searchResult.offset() + direction * searchResult.limit());
+        if (currentArtist != null && showingArtistAlbums) {
+            controller.loadArtistAlbums(currentArtist, nextOffset, returnSearch);
+        } else {
+            controller.search(searchResult.query(), searchResult.type(), nextOffset);
+        }
     }
 
     private void openSearchCollection(int row) {
@@ -589,8 +625,21 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         path.add(output, BorderLayout.CENTER);
         bar.add(path, BorderLayout.CENTER);
 
+        previewBar.setBorder(BorderFactory.createEmptyBorder(2, 10, 2, 4));
+        previewBar.putClientProperty(FlatClientProperties.STYLE,
+                "arc: 8; background: #222630; border: 1,1,1,1,#343B48");
+        previewLabel.setForeground(DarkTheme.PRIMARY_HOVER);
+        previewLabel.setFont(previewLabel.getFont().deriveFont(12f));
+        previewLabel.putClientProperty("html.disable", Boolean.TRUE);
+        stopPreviewButton.setPreferredSize(new Dimension(26, 26));
+        stopPreviewButton.addActionListener(event -> previewPlayer.stop());
+        previewBar.add(previewLabel);
+        previewBar.add(stopPreviewButton);
+        previewBar.setVisible(false);
+
         var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
+        actions.add(previewBar);
         var browse = UiStyle.button("更改目录", UiIcons.folder());
         browse.addActionListener(event -> selectDirectory());
         var settingsBtn = UiStyle.button("输出设置", UiIcons.settings());
@@ -605,6 +654,34 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         actions.add(settingsBtn);
         bar.add(actions, BorderLayout.EAST);
         return bar;
+    }
+
+    private void updatePreviewState(AudioPreviewPlayer.Snapshot snap) {
+        if (closed) return;
+        switch (snap.state()) {
+            case IDLE -> previewBar.setVisible(false);
+            case LOADING -> {
+                previewLabel.setForeground(DarkTheme.MUTED);
+                previewLabel.setText("正在加载试听：" + elideText(snap.song().title(), 18));
+                previewBar.setVisible(true);
+            }
+            case PLAYING -> {
+                previewLabel.setForeground(DarkTheme.PRIMARY_HOVER);
+                var time = "%d:%02d".formatted(snap.positionSeconds() / 60, snap.positionSeconds() % 60);
+                previewLabel.setText("正在试听：" + elideText(snap.song().title(), 18)
+                        + (snap.trial() ? "（试听片段）" : "") + "  " + time);
+                previewBar.setVisible(true);
+            }
+            case ERROR -> {
+                previewBar.setVisible(false);
+                showStatus("试听失败：" + snap.message());
+            }
+        }
+        songTable.repaint();
+    }
+
+    private static String elideText(String text, int max) {
+        return text == null || text.length() <= max ? (text == null ? "" : text) : text.substring(0, max - 1) + "…";
     }
 
     private void configureSongTable() {
@@ -700,6 +777,66 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
                 if (!songTable.isEnabled() || row < 0 || row >= songTable.getRowCount()) return;
                 int model = songTable.convertRowIndexToModel(row);
                 songs.setValueAt(!songs.checked(model), model, 0);
+            }
+        });
+        installSongContextMenu();
+    }
+
+    private void installSongContextMenu() {
+        songTable.addMouseListener(new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent event) { maybeShowMenu(event); }
+            @Override public void mouseReleased(MouseEvent event) { maybeShowMenu(event); }
+
+            private void maybeShowMenu(MouseEvent event) {
+                if (!event.isPopupTrigger() || !songTable.isEnabled()) return;
+                int viewRow = songTable.rowAtPoint(event.getPoint());
+                if (viewRow < 0 || viewRow >= songTable.getRowCount()) return;
+                int modelRow = songTable.convertRowIndexToModel(viewRow);
+                var song = songs.song(modelRow);
+
+                var menu = new JPopupMenu();
+                boolean playingThis = previewPlayer.isPlaying(song.id());
+                var previewItem = new JMenuItem(playingThis ? "停止试听" : "试听歌曲",
+                        playingThis ? UiIcons.stop() : UiIcons.play());
+                previewItem.setEnabled(controller.session() != null && song.id() > 0);
+                previewItem.addActionListener(e -> previewPlayer.toggle(controller.session(), song));
+                menu.add(previewItem);
+
+                var dlItem = new JMenuItem("单曲下载…", UiIcons.download());
+                dlItem.setEnabled(controller.session() != null && song.id() > 0);
+                dlItem.addActionListener(e -> chooseQuality(song));
+                menu.add(dlItem);
+
+                menu.addSeparator();
+
+                var openAlbum = new JMenuItem("打开所属专辑" + (song.album().isBlank() ? "" : "（" + elideText(song.album(), 16) + "）"));
+                openAlbum.setEnabled(controller.session() != null && song.albumId() > 0);
+                openAlbum.addActionListener(e -> controller.openAlbumFromContext(song.albumId(), captureView()));
+                menu.add(openAlbum);
+
+                var primaryArtist = song.artists().isEmpty() ? "" : song.artists().get(0);
+                var searchArtist = new JMenuItem("搜索歌手" + (primaryArtist.isBlank() ? "" : "：" + elideText(primaryArtist, 14)));
+                searchArtist.setEnabled(controller.session() != null && !primaryArtist.isBlank());
+                searchArtist.addActionListener(e -> {
+                    selectLinkType(SearchType.ARTIST);
+                    link.setText(primaryArtist);
+                    settings.rememberSearch(SearchType.ARTIST, primaryArtist);
+                    controller.search(primaryArtist, SearchType.ARTIST, 0);
+                });
+                menu.add(searchArtist);
+
+                menu.addSeparator();
+
+                var copyLink = new JMenuItem("复制歌曲链接");
+                copyLink.setEnabled(song.id() > 0);
+                copyLink.addActionListener(e -> {
+                    var cleanUrl = "https://music.163.com/song?id=" + song.id();
+                    Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(cleanUrl), null);
+                    showStatus("已复制歌曲链接：" + cleanUrl);
+                });
+                menu.add(copyLink);
+
+                menu.show(event.getComponent(), event.getX(), event.getY());
             }
         });
     }
@@ -839,7 +976,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
                 cover.setSelected(selection.options().cover());
                 setOutputDirectory(selection.destination().baseDirectory());
                 var batch = new DownloadManager.Batch(session, content, original, selection.destination(), selection.options(), order,
-                        selection.metadata(), selection.processing());
+                        selection.metadata(), selection.processing(), selection.allowFallback());
                 batchViews.put(batch.id, origin);
                 batch.existing.putAll(selection.existing());
                 queue.addBatch(batch, selection.songs(), selection.quality());
@@ -860,14 +997,15 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         boolean available = !closed && !songsLoading && !choosingBatch && controller.session() != null
                 && content != null && !content.songs().isEmpty();
         boolean hasCurrentCollection = currentContent != null;
-        downloadAll.setVisible(hasCurrentCollection);
+        artistModeBar.setVisible(currentArtist != null);
+        downloadAll.setVisible(hasCurrentCollection && !showingArtistAlbums);
         var type = currentContent == null ? CollectionType.PLAYLIST : currentContent.type();
-        downloadAll.setText(returnView == null ? "下载全部" : "重试全部");
-        downloadAll.setToolTipText(returnView == null ? "下载当前完整" + type : "重新下载本次失败的歌曲");
+        downloadAll.setText(returnView == null || retrySource == null ? "下载全部" : "重试全部");
+        downloadAll.setToolTipText(returnView == null || retrySource == null ? "下载当前完整" + type : "重新下载本次失败的歌曲");
         downloadAll.setEnabled(available);
 
         int count = songs.checkedSongs().size();
-        boolean songView = searchResult == null || searchResult.type() == SearchType.SONG;
+        boolean songView = !showingArtistAlbums && (searchResult == null || searchResult.type() == SearchType.SONG);
         downloadSelected.setVisible(songView);
         selectionSummaryWrap.setVisible(songView);
 
@@ -889,8 +1027,10 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         downloadSelected.setToolTipText(count > 0 ? "下载选中的 " + count + " 首歌曲" : "下载选中的歌曲");
 
         returnPlaylist.setVisible(returnView != null);
-        var originalType = returnView != null && returnView.content() != null ? returnView.content().type() : CollectionType.PLAYLIST;
-        returnPlaylist.setText(returnView != null && returnView.search() != null ? "返回搜索结果" : "返回原" + originalType);
+        var originalType = returnView != null && returnView.artist() != null ? "歌手页"
+                : returnView != null && returnView.content() != null ? returnView.content().type().toString() : "歌单";
+        returnPlaylist.setText(returnView != null && returnView.search() != null && returnView.artist() == null
+                ? "返回搜索结果" : "返回原" + originalType);
         returnPlaylist.setEnabled(!songsLoading);
         returnResults.setVisible(returnSearch != null && returnView == null);
         returnResults.setEnabled(!songsLoading);
@@ -978,9 +1118,9 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     }
 
     private void updateExport() {
-        boolean album = currentContent != null && currentContent.type() == CollectionType.ALBUM;
-        export.setVisible(searchResult == null && !album);
-        export.setEnabled(!closed && !exporting && !songsLoading && currentContent != null && !album);
+        boolean nonPlaylist = currentContent != null && currentContent.type() != CollectionType.PLAYLIST;
+        export.setVisible(searchResult == null && !showingArtistAlbums && !nonPlaylist);
+        export.setEnabled(!closed && !exporting && !songsLoading && currentContent != null && !nonPlaylist);
     }
 
     private void selectDirectory() {
@@ -1001,6 +1141,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         viewGeneration++;
         currentContent = null;
         searchResult = null;
+        currentArtist = null;
+        showingArtistAlbums = false;
         returnSearch = null;
         returnView = null;
         retrySource = null;
@@ -1106,6 +1248,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     void showContent(PlaylistContent content) {
         viewGeneration++;
         searchResult = null;
+        currentArtist = null;
+        showingArtistAlbums = false;
         returnSearch = null;
         returnView = null;
         retrySource = null;
@@ -1127,7 +1271,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
             }
         }
         changingList = false;
-        var playlist = content.type() == CollectionType.ALBUM ? content.playlist()
+        var playlist = content.type() != CollectionType.PLAYLIST ? content.playlist()
                 : playlists.stream().filter(item -> item.id() == content.playlist().id()).findFirst().orElse(content.playlist());
         currentContent = new PlaylistContent(playlist, content.songs(), content.expectedCount(), content.type());
         updateRightCardVisibility();
@@ -1144,9 +1288,74 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         repaint();
     }
 
+    void showArtist(ArtistProfile profile, MusicViewState previousSearch) {
+        var playlist = new Playlist(profile.artist().id(), profile.artist().name(),
+                profile.hotSongs().size(), profile.artist().coverUrl(), Category.CREATED);
+        showContent(new PlaylistContent(playlist, profile.hotSongs(), profile.hotSongs().size(), CollectionType.ARTIST_TOP));
+        currentArtist = profile;
+        showingArtistAlbums = false;
+        returnSearch = previousSearch;
+        changingArtistMode = true;
+        try { artistTopMode.setSelected(true); }
+        finally { changingArtistMode = false; }
+        title.setText(profile.artist().name());
+        showStatus("歌手热门歌曲  ·  " + profile.hotSongs().size() + " 首"
+                + (profile.artist().albumCount() > 0 ? "  ·  共 " + profile.artist().albumCount() + " 张专辑" : ""));
+        updateBatchActions();
+        updateExport();
+    }
+
+    void showArtistAlbums(ArtistProfile profile, SearchResult albums, MusicViewState previousSearch) {
+        viewGeneration++;
+        currentArtist = profile;
+        showingArtistAlbums = true;
+        currentContent = null;
+        searchResult = albums;
+        returnSearch = previousSearch;
+        returnView = null;
+        retrySource = null;
+        retryDestination = null;
+        changingArtistMode = true;
+        try { artistAlbumsMode.setSelected(true); }
+        finally { changingArtistMode = false; }
+        if (songTable.isEditing()) songTable.getCellEditor().cancelCellEditing();
+        if (searchCollectionTable.isEditing()) searchCollectionTable.getCellEditor().cancelCellEditing();
+        setSongs(List.of(), 0);
+        searchCollections.setResult(albums);
+        for (int column = 0; column < searchCollections.getColumnCount(); column++) {
+            searchCollectionTable.getColumnModel().getColumn(column).setHeaderValue(searchCollections.getColumnName(column));
+        }
+        searchCollectionTable.getTableHeader().repaint();
+        searchCollectionTable.clearSelection();
+        changingList = true;
+        playlistList.clearSelection();
+        changingList = false;
+        ((CardLayout) resultTables.getLayout()).show(resultTables, "playlists");
+        filterArea.setVisible(false);
+        title.setText(profile.artist().name() + " · 专辑");
+        title.setToolTipText(profile.artist().name());
+        var countText = albums.total() < 0 ? "本页 " + albums.size() : "共 " + albums.total();
+        showStatus(profile.artist().name() + "  ·  " + countText + " 张专辑");
+        updateRightCardVisibility();
+        updateBatchActions();
+        updateExport();
+        updatePagination();
+        collectionScroll.getVerticalScrollBar().setValue(0);
+        revalidate();
+        repaint();
+    }
+
+    void showAlbumWithReturn(PlaylistContent albumContent, MusicViewState origin) {
+        showContent(albumContent);
+        returnView = origin;
+        updateBatchActions();
+    }
+
     void showSearchResults(SearchResult result) {
         viewGeneration++;
         currentContent = null;
+        currentArtist = null;
+        showingArtistAlbums = false;
         searchResult = result;
         returnSearch = null;
         returnView = null;
@@ -1174,8 +1383,13 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         title.setText(result.type() + "搜索");
         title.setToolTipText(result.query());
         var count = result.total() < 0 ? "本页 " + result.size() : "共 " + result.total();
-        showStatus("“" + result.query() + "”  ·  " + count
-                + (song ? " 首歌曲" : result.type() == SearchType.ALBUM ? " 张专辑" : " 个歌单"));
+        var unit = switch (result.type()) {
+            case SONG -> " 首歌曲";
+            case ALBUM -> " 张专辑";
+            case ARTIST -> " 位歌手";
+            case PLAYLIST -> " 个歌单";
+        };
+        showStatus("“" + result.query() + "”  ·  " + count + unit);
         if (result.size() == 0) showStatus("“" + result.query() + "”：没有找到匹配的搜索结果");
         updateRightCardVisibility();
         updateBatchActions();
@@ -1189,7 +1403,11 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
 
     void showSearchCollection(PlaylistContent content, MusicViewState previous) {
         showContent(content);
-        returnSearch = previous;
+        if (previous != null && previous.artist() != null) {
+            returnView = previous;
+        } else {
+            returnSearch = previous;
+        }
         updateBatchActions();
     }
 
@@ -1209,17 +1427,23 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
 
     MusicViewState captureView() {
         var selected = songs.checkedSongs().stream().map(Song::id).toList();
-        boolean collectionSearch = searchResult != null && searchResult.type() != SearchType.SONG;
+        boolean collectionSearch = showingArtistAlbums || (searchResult != null && searchResult.type() != SearchType.SONG);
         int row = searchCollectionTable.getSelectedRow();
         long selectedCollection = collectionSearch && row >= 0 ? searchCollections.id(row) : 0;
         int scroll = (collectionSearch ? collectionScroll : songScroll).getVerticalScrollBar().getValue();
-        return new MusicViewState(currentContent, searchResult, returnSearch, selected,
+        return new MusicViewState(currentContent, searchResult, currentArtist, showingArtistAlbums, returnSearch, selected,
                 new ArrayList<>(sorter.getSortKeys()), filter.getText(), scroll, selectedCollection,
                 link.getText(), lookupType());
     }
 
     private void restoreView(MusicViewState previous) {
-        if (previous.search() != null) showSearchResults(previous.search());
+        if (previous.artist() != null) {
+            if (previous.artistAlbumsMode() && previous.search() != null) {
+                showArtistAlbums(previous.artist(), previous.search(), previous.returnSearch());
+            } else {
+                showArtist(previous.artist(), previous.returnSearch());
+            }
+        } else if (previous.search() != null) showSearchResults(previous.search());
         else if (previous.content() != null) showContent(previous.content());
         else return;
         returnSearch = previous.returnSearch();
@@ -1243,7 +1467,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         long generation = viewGeneration;
         SwingUtilities.invokeLater(() -> {
             if (closed || generation != viewGeneration) return;
-            var scroll = searchResult != null && searchResult.type() != SearchType.SONG ? collectionScroll : songScroll;
+            var scroll = showingArtistAlbums || (searchResult != null && searchResult.type() != SearchType.SONG)
+                    ? collectionScroll : songScroll;
             scroll.getVerticalScrollBar().setValue(previous.scroll());
         });
     }
@@ -1294,7 +1519,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         }
     }
 
-    private static final class SongRenderer extends JPanel implements TableCellRenderer {
+    private final class SongRenderer extends JPanel implements TableCellRenderer {
         private final JLabel name = new JLabel();
         private final JLabel artist = new JLabel();
 
@@ -1313,9 +1538,10 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         public Component getTableCellRendererComponent(JTable table, Object value,
                 boolean selected, boolean focus, int row, int column) {
             var song = (Song) value;
-            name.setText(song.title() + (song.detailAvailable() ? "" : "（详情暂不可用）"));
+            boolean playing = previewPlayer.isPlaying(song.id());
+            name.setText((playing ? "▶ " : "") + song.title() + (song.detailAvailable() ? "" : "（详情暂不可用）"));
             artist.setText(song.artistText());
-            name.setForeground(selected ? DarkTheme.TEXT : DarkTheme.TEXT);
+            name.setForeground(playing ? DarkTheme.PRIMARY_HOVER : DarkTheme.TEXT);
             artist.setForeground(DarkTheme.MUTED);
             setBackground(selected ? table.getSelectionBackground() : table.getBackground());
             setToolTipText(song.title() + " — " + song.artistText());
@@ -1327,6 +1553,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
+        previewPlayer.close();
         resultTimer.stop();
         batchResults.clear();
         if (suggestions != null) suggestions.close();

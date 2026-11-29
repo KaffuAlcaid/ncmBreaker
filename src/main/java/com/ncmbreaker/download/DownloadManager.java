@@ -50,6 +50,7 @@ public final class DownloadManager implements AutoCloseable {
         public final ProcessingOptions options;
         public final List<Song> order;
         public final Map<Long, TrackMetadata> metadata;
+        public final boolean allowFallback;
         public final List<Task> tasks = new CopyOnWriteArrayList<>();
         public final Map<Long, AudioResult> existing = new ConcurrentHashMap<>();
         public volatile AudioProcessingService processing;
@@ -62,15 +63,23 @@ public final class DownloadManager implements AutoCloseable {
         private String playlistWarning = "";
 
         public Batch(LoginSession session, Source source, Source original, Destination destination,
-                     ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata, AudioProcessingService processing) {
-            this(UUID.randomUUID().toString(), session.account().userId(), source, original, destination, options, order, metadata);
+                     ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata,
+                     AudioProcessingService processing) {
+            this(session, source, original, destination, options, order, metadata, processing, false);
+        }
+
+        public Batch(LoginSession session, Source source, Source original, Destination destination,
+                     ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata,
+                     AudioProcessingService processing, boolean allowFallback) {
+            this(UUID.randomUUID().toString(), session.account().userId(), source, original, destination, options, order, metadata, allowFallback);
             this.session = session;
             this.processing = processing;
         }
         private Batch(String id, long accountId, Source source, Source original, Destination destination,
-                      ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata) {
+                      ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata, boolean allowFallback) {
             this.id = id; this.accountId = accountId; this.source = source; this.original = original;
-            this.destination = destination; this.options = options; this.order = List.copyOf(order); this.metadata = Map.copyOf(metadata);
+            this.destination = destination; this.options = options; this.order = List.copyOf(order);
+            this.metadata = Map.copyOf(metadata); this.allowFallback = allowFallback;
         }
     }
 
@@ -96,6 +105,7 @@ public final class DownloadManager implements AutoCloseable {
         public final OutputPlanner.Context context;
         public final TrackMetadata metadata;
         public final Batch batch;
+        public final boolean allowFallback;
         public volatile AudioResult result;
         public volatile AudioQuality actualQuality;
         public volatile MusicException.Kind failureKind;
@@ -117,9 +127,10 @@ public final class DownloadManager implements AutoCloseable {
         private Path temporary;
 
         private Task(String id, long accountId, Song song, AudioQuality quality, OutputPlanner.Context context,
-                     ProcessingOptions options, Batch batch, TrackMetadata metadata) {
+                     ProcessingOptions options, Batch batch, TrackMetadata metadata, boolean allowFallback) {
             this.id = id; this.accountId = accountId; this.song = song; this.quality = quality;
-            this.context = context; this.directory = context.directory(); this.options = options; this.batch = batch; this.metadata = metadata;
+            this.context = context; this.directory = context.directory(); this.options = options;
+            this.batch = batch; this.metadata = metadata; this.allowFallback = allowFallback;
         }
         public boolean finished() { return state.finished(); }
         public String sourceName() { return batch == null ? context.collection().isBlank() ? "单曲" : context.collection() : batch.original.name(); }
@@ -141,10 +152,11 @@ public final class DownloadManager implements AutoCloseable {
     private record TaskRecord(String id, long accountId, Song song, AudioQuality quality, OutputPlanner.Context context,
                               ProcessingOptions options, String batchId, TrackMetadata metadata, State state, String status,
                               AudioQuality actualQuality, MusicException.Kind failureKind, AudioResult result,
-                              int attempts, long position, boolean hidden, Intent intent, Path temporary) { }
+                              int attempts, long position, boolean hidden, Intent intent, Path temporary, boolean allowFallback) { }
     private record BatchRecord(String id, long accountId, Source source, Source original, Destination destination,
                                ProcessingOptions options, List<Song> order, Map<Long, TrackMetadata> metadata,
-                               Map<Long, AudioResult> existing, int skipped, boolean reported, Path playlistFile, String playlistWarning) { }
+                               Map<Long, AudioResult> existing, int skipped, boolean reported, Path playlistFile,
+                               String playlistWarning, boolean allowFallback) { }
 
     private final List<Task> tasks = new ArrayList<>();
     private final Map<String, Batch> batches = new LinkedHashMap<>();
@@ -276,7 +288,8 @@ public final class DownloadManager implements AutoCloseable {
         if (tasks.stream().anyMatch(task -> !task.finished() && task.accountId == account && task.song.id() == song.id()
                 && task.quality == quality && task.options.equals(options)
                 && OutputPlanner.path(task.context, task.metadata, task.quality.toString(), "audio", task.options).equals(target))) return null;
-        var task = new Task(UUID.randomUUID().toString(), account, song, quality, context, options, batch, metadata);
+        var task = new Task(UUID.randomUUID().toString(), account, song, quality, context, options, batch, metadata,
+                batch != null && batch.allowFallback);
         task.session = current; task.processing = processing; task.position = nextPosition++;
         tasks.add(task); return task;
     }
@@ -388,7 +401,9 @@ public final class DownloadManager implements AutoCloseable {
             task.cancellation.check(); update(task, "正在获取下载地址", "");
             var authorization = service.authorize(song.id(), task.quality);
             task.actualQuality = authorization.actual();
-            if (authorization.actual() != task.quality) throw new MusicException(MusicException.Kind.QUALITY, "当前返回" + authorization.actual() + "，请重新选择音质");
+            if (authorization.actual() != task.quality && !task.allowFallback) {
+                throw new MusicException(MusicException.Kind.QUALITY, "当前返回" + authorization.actual() + "，请重新选择音质");
+            }
             long start = System.nanoTime();
             var result = new AudioDownloader().download(authorization, task.metadata.fillMissing(TrackMetadata.fromSong(song)),
                     task.context, task.options, task.processing, task.cancellation,
@@ -408,6 +423,9 @@ public final class DownloadManager implements AutoCloseable {
                     });
             boolean skipped = result.outcome() == AudioResult.Outcome.SKIPPED;
             String message = skipped ? "已跳过：目标文件已存在" : "完成：" + result.format().toUpperCase(Locale.ROOT);
+            if (!skipped && authorization.actual() != task.quality) {
+                message += "（已从" + task.quality + "回退至" + authorization.actual() + "）";
+            }
             if (!result.warningText().isBlank()) message += "，" + result.warningText();
             finish(task, skipped ? State.SKIPPED : State.SUCCEEDED, message, result);
         } catch (Exception exception) {
@@ -563,12 +581,13 @@ public final class DownloadManager implements AutoCloseable {
     private DownloadStore.Change taskChange(Task task) {
         return DownloadStore.Change.put("task/" + task.id, new TaskRecord(task.id, task.accountId, task.song, task.quality,
                 task.context, task.options, task.batch == null ? null : task.batch.id, task.metadata, task.state, task.status,
-                task.actualQuality, task.failureKind, task.result, task.attempts, task.position, task.hidden, task.intent, task.temporary));
+                task.actualQuality, task.failureKind, task.result, task.attempts, task.position, task.hidden, task.intent,
+                task.temporary, task.allowFallback));
     }
     private DownloadStore.Change batchChange(Batch batch) {
         return DownloadStore.Change.put("batch/" + batch.id, new BatchRecord(batch.id, batch.accountId, batch.source, batch.original,
                 batch.destination, batch.options, batch.order, batch.metadata, Map.copyOf(batch.existing), batch.skipped,
-                batch.reported, batch.playlistFile, batch.playlistWarning));
+                batch.reported, batch.playlistFile, batch.playlistWarning, batch.allowFallback));
     }
     private CompletableFuture<Void> persist(Task task) { return persist(List.of(taskChange(task))); }
     private CompletableFuture<Void> persist(List<DownloadStore.Change> changes) {
@@ -588,7 +607,7 @@ public final class DownloadManager implements AutoCloseable {
             if (entry.getKey().startsWith("batch/")) {
                 var record = DownloadStore.JSON.fromJson(entry.getValue(), BatchRecord.class);
                 var batch = new Batch(record.id(), record.accountId(), record.source(), record.original(), record.destination(),
-                        record.options(), record.order(), record.metadata());
+                        record.options(), record.order(), record.metadata(), record.allowFallback());
                 batch.existing.putAll(record.existing()); batch.skipped = record.skipped(); batch.reported = record.reported();
                 batch.playlistFile = record.playlistFile(); batch.playlistWarning = record.playlistWarning(); batches.put(batch.id, batch);
             } else if (entry.getKey().startsWith("file/")) {
@@ -604,7 +623,8 @@ public final class DownloadManager implements AutoCloseable {
         for (var entry : records.entrySet()) if (entry.getKey().startsWith("task/")) {
             var record = DownloadStore.JSON.fromJson(entry.getValue(), TaskRecord.class);
             var batch = batches.get(record.batchId());
-            var task = new Task(record.id(), record.accountId(), record.song(), record.quality(), record.context(), record.options(), batch, record.metadata());
+            var task = new Task(record.id(), record.accountId(), record.song(), record.quality(), record.context(),
+                    record.options(), batch, record.metadata(), record.allowFallback() || (batch != null && batch.allowFallback));
             task.state = record.state().finished() ? record.state() : State.PAUSED;
             task.status = record.state().finished() ? record.status() : "上次未完成，等待继续";
             task.actualQuality = record.actualQuality(); task.failureKind = record.failureKind(); task.result = record.result();
