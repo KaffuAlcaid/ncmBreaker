@@ -2,7 +2,7 @@
 
 网易云音乐下载、歌单备份同步与本地 NCM 转换工具，提供桌面图形界面与命令行。
 
-**[下载 Windows 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-windows-x86_64.zip)** · [下载 Linux 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-linux-x86_64.tar.gz) · [通用 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1.jar) · [独立命令行 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.4.1/NcmBreaker-0.4.1-cli.jar) · [全部版本](https://github.com/KaffuAlcaid/ncmBreaker/releases)
+**[下载 Windows 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.5.0/NcmBreaker-0.5.0-windows-x86_64.zip)** · [下载 Linux 版](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.5.0/NcmBreaker-0.5.0-linux-x86_64.tar.gz) · [通用 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.5.0/NcmBreaker-0.5.0.jar) · [独立命令行 JAR](https://github.com/KaffuAlcaid/ncmBreaker/releases/download/v0.5.0/NcmBreaker-0.5.0-cli.jar) · [全部版本](https://github.com/KaffuAlcaid/ncmBreaker/releases)
 
 ![NCM Breaker 音乐下载与歌单管理](docs/screenshots/music-download.png)
 
@@ -44,20 +44,20 @@ Windows 解压后运行 `NcmBreaker.exe`（首次运行若遇 Windows SmartScree
 
 需要安装 Java 17 或更高版本（macOS、Linux 或跨平台环境均可直接运行）：
 
-- **通用 JAR（`NcmBreaker-0.4.1.jar`）**：包含完整桌面图形界面与命令行功能；无参数（或传入 `--gui`）启动图形界面，传入路径或选项时以无界面命令行模式运行。
-- **独立命令行 JAR（`NcmBreaker-0.4.1-cli.jar`）**：零第三方依赖的轻量离线包，仅包含 NCM 容器检测与无损流提取功能，适合服务器、NAS 或批处理脚本。
+- **通用 JAR（`NcmBreaker-0.5.0.jar`）**：包含完整桌面图形界面与命令行功能；无参数（或传入 `--gui`）启动图形界面，传入路径或选项时以无界面命令行模式运行。
+- **独立命令行 JAR（`NcmBreaker-0.5.0-cli.jar`）**：零第三方依赖的轻量离线包，仅包含 NCM 容器检测与无损流提取功能，适合服务器、NAS 或批处理脚本。
 
 ### 基本用法
 
 ```text
 # 启动图形界面（仅通用 JAR 支持）
-java -jar NcmBreaker-0.4.1.jar
+java -jar NcmBreaker-0.5.0.jar
 
 # 仅检测并打印 NCM 容器结构、元数据、音频与封面信息（不写出文件）
-java -jar NcmBreaker-0.4.1-cli.jar --inspect "音乐目录"
+java -jar NcmBreaker-0.5.0-cli.jar --inspect "音乐目录"
 
 # 转换单个或多个文件/目录到指定输出目录（自动递归扫描子目录）
-java -jar NcmBreaker-0.4.1-cli.jar -o "输出目录" "歌曲1.ncm" "音乐目录"
+java -jar NcmBreaker-0.5.0-cli.jar -o "输出目录" "歌曲1.ncm" "音乐目录"
 ```
 
 ### 参数与行为说明
@@ -71,7 +71,7 @@ java -jar NcmBreaker-0.4.1-cli.jar -o "输出目录" "歌曲1.ncm" "音乐目录
 | `-h, --help` | 显示命令行帮助信息 |
 | `--` | 选项结束标记；若文件名或目录名以 `-` 开头，置于 `--` 之后（如 `-- "-test.ncm"`） |
 
-- **离线无损提取**：CLI 直接解密还原容器内的原始 MP3 / FLAC 字节流，不依赖网络；若需联网补全标签、歌词、封面或按目录模板归档，请使用图形界面。
+- **离线无损提取**：CLI 直接解密还原容器内的原始 MP3 / FLAC / M4A / OGG / WAV 音频，不依赖网络；若需联网补全标签、歌词、封面或按目录模板归档，请使用图形界面。
 - **重名保护**：目标目录已存在同名音频文件时自动追加序号（如 `歌曲 (1).flac`），不覆盖已有文件。
 - **退出状态码**：`0` 全部完成；`1` 参数错误或未找到 `.ncm` 文件；`2` 读取异常或存在转换失败文件（可用于脚本判断执行结果）。
 
