@@ -31,7 +31,8 @@ import java.util.stream.Collectors;
 final class BatchDownloadDialog extends JDialog {
     record Selection(AudioQuality quality, DownloadManager.Destination destination, ProcessingOptions options,
                      Map<Long, TrackMetadata> metadata, AudioProcessingService processing,
-                     List<Song> songs, Map<Long, AudioResult> existing, boolean allowFallback) { }
+                     List<Song> songs, Map<Long, AudioResult> existing, boolean allowFallback,
+                     DownloadManager.QualityFloor floor, Map<Long, Long> sizes) { }
     private SwingWorker<?, ?> worker;
 
     BatchDownloadDialog(Window owner, DownloadManager.Source source, List<Song> songs, List<Song> order, DownloadManager.Source original,
@@ -77,17 +78,47 @@ final class BatchDownloadDialog extends JDialog {
         quality.setName("batch.quality");
         quality.setSelectedItem(store.batchQuality());
         UiStyle.comboBox(quality);
-        qualityRow.add(quality, BorderLayout.CENTER);
+        var minimum = new JComboBox<AudioQuality>();
+        minimum.setName("batch.minimumQuality");
+        UiStyle.comboBox(minimum);
+        var minimumLabel = new JLabel("最低音质");
+        minimumLabel.setForeground(DarkTheme.MUTED);
+        var tiers = new JPanel(new GridLayout(1, 2, 12, 0));
+        tiers.setOpaque(false);
+        tiers.add(quality);
+        var threshold = new JPanel(new BorderLayout(10, 0));
+        threshold.setOpaque(false);
+        threshold.add(minimumLabel, BorderLayout.WEST);
+        threshold.add(minimum, BorderLayout.CENTER);
+        tiers.add(threshold);
+        qualityRow.add(tiers, BorderLayout.CENTER);
 
         var fallback = new JCheckBox("所选音质不可用时自动回退至最高可用音质",
                 store.option(AppSettingsStore.Option.QUALITY_FALLBACK));
         fallback.setName("batch.qualityFallback");
         fallback.setOpaque(false);
 
+        var action = new JComboBox<>(new String[]{"低于最低音质时跳过", "低于最低音质时记为失败"});
+        action.setName("batch.belowMinimum");
+        action.setSelectedIndex(store.option(AppSettingsStore.Option.FAIL_BELOW_MINIMUM) ? 1 : 0);
+        UiStyle.comboBox(action);
+        var fallbackRow = new JPanel(new BorderLayout(8, 0));
+        fallbackRow.setOpaque(false);
+        fallbackRow.add(fallback, BorderLayout.CENTER);
+        fallbackRow.add(action, BorderLayout.EAST);
+        Runnable updateFloor = () -> {
+            boolean enabled = fallback.isSelected() && quality.isEnabled();
+            minimum.setEnabled(enabled);
+            minimumLabel.setEnabled(enabled);
+            action.setEnabled(enabled && minimum.getSelectedItem() != AudioQuality.STANDARD);
+        };
+        fallback.addItemListener(event -> updateFloor.run());
+        minimum.addActionListener(event -> updateFloor.run());
+
         var qualityBlock = new JPanel(new BorderLayout(0, 8));
         qualityBlock.setOpaque(false);
         qualityBlock.add(qualityRow, BorderLayout.NORTH);
-        qualityBlock.add(fallback, BorderLayout.SOUTH);
+        qualityBlock.add(fallbackRow, BorderLayout.SOUTH);
         summaryCard.add(qualityBlock, BorderLayout.SOUTH);
         root.add(summaryCard, BorderLayout.NORTH);
 
@@ -102,6 +133,11 @@ final class BatchDownloadDialog extends JDialog {
         var preparation = new AudioProcessingService(session);
         Runnable updateQuality = () -> {
             var selected = (AudioQuality) quality.getSelectedItem();
+            var previous = minimum.getSelectedItem() instanceof AudioQuality value ? value : store.minimumQuality();
+            minimum.removeAllItems();
+            for (var tier : AudioQuality.values()) if (!selected.below(tier)) minimum.addItem(tier);
+            minimum.setSelectedItem(selected.below(previous) ? selected : previous);
+            updateFloor.run();
             processing.setQuality(selected.toString(), QualityDialog.previewFormat(selected));
             sizes.setQuality(selected);
         };
@@ -119,6 +155,26 @@ final class BatchDownloadDialog extends JDialog {
         status.putClientProperty("html.disable", Boolean.TRUE);
         footer.add(status, BorderLayout.NORTH);
 
+        var subscribe = new JButton("订阅歌单");
+        UiStyle.button(subscribe);
+        subscribe.setName("batch.subscribe");
+        subscribe.setVisible(source == original && source.playlist() != null && source.playlist().playlist().id() > 0
+                && source.playlist().type() == com.ncmbreaker.netease.music.MusicModels.CollectionType.PLAYLIST);
+        subscribe.addActionListener(event -> {
+            try {
+                var floor = new DownloadManager.QualityFloor((AudioQuality) minimum.getSelectedItem(), action.getSelectedIndex() == 1);
+                var value = new DownloadManager.Subscription(session.account().userId(), source.playlist().playlist().id(),
+                        source.name(), processing.directory(), processing.options().forSync(),
+                        (AudioQuality) quality.getSelectedItem(), fallback.isSelected(), floor, false, false);
+                if (PlaylistSubscriptions.configure(this, manager, value)) {
+                    status.setForeground(DarkTheme.SUCCESS);
+                    status.setText("已订阅整个歌单，可在「我的订阅」中同步");
+                }
+            } catch (RuntimeException exception) {
+                status.setForeground(DarkTheme.DANGER);
+                status.setText(MusicException.describe(exception));
+            }
+        });
         var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         actions.setOpaque(false);
         var cancel = UiStyle.button("取消");
@@ -150,10 +206,13 @@ final class BatchDownloadDialog extends JDialog {
             download.putClientProperty("showDifferences", false);
             download.setEnabled(false);
             differences.setEnabled(false);
+            subscribe.setEnabled(false);
             status.setForeground(DarkTheme.MUTED);
             status.setText("正在检查已有文件和保存目录…");
             processing.setBusy(true);
             quality.setEnabled(false);
+            fallback.setEnabled(false);
+            updateFloor.run();
             worker = new SwingWorker<DownloadManager.Comparison, Void>() {
                 @Override protected DownloadManager.Comparison doInBackground() throws Exception {
                     OutputPlanner.preflight(directory, 0, options.needsTags() || options.exportCover());
@@ -164,7 +223,10 @@ final class BatchDownloadDialog extends JDialog {
                     worker = null;
                     processing.setBusy(false);
                     quality.setEnabled(true);
+                    fallback.setEnabled(true);
+                    updateFloor.run();
                     differences.setEnabled(true);
+                    subscribe.setEnabled(true);
                     try {
                         var comparison = get();
                         List<Song> selectedSongs = songs;
@@ -184,10 +246,11 @@ final class BatchDownloadDialog extends JDialog {
                         }
                         store.setProcessing(false, options);
                         store.setDirectory(AppSettingsStore.Directory.DOWNLOAD_OUTPUT, directory);
-                        store.setOption(AppSettingsStore.Option.QUALITY_FALLBACK, fallback.isSelected());
+                        var floor = new DownloadManager.QualityFloor((AudioQuality) minimum.getSelectedItem(), action.getSelectedIndex() == 1);
+                        store.setQualityFallback(fallback.isSelected(), floor.minimum(), floor.failBelow());
                         onDownload.accept(new Selection(selectedQuality, new DownloadManager.Destination(directory,
                                 options.layout() == ProcessingOptions.Layout.PLAYLIST, directory), options, metadata, preparation,
-                                selectedSongs, existing, fallback.isSelected()));
+                                selectedSongs, existing, fallback.isSelected(), floor, sizes.sizes()));
                         dispose();
                     } catch (Exception exception) {
                         status.setForeground(DarkTheme.DANGER);
@@ -200,6 +263,7 @@ final class BatchDownloadDialog extends JDialog {
         });
         processing.addChangeListener(() -> download.setEnabled(worker == null && processing.validation().isBlank()));
         processing.setPreparationService(preparation);
+        actions.add(subscribe);
         actions.add(differences);
         actions.add(cancel);
         actions.add(download);

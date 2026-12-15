@@ -93,6 +93,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         directory.setText(destination.toAbsolutePath().normalize().toString());
 
         for (var choice : ProcessingOptions.Layout.values()) {
+            if ((conversion || !batch) && choice == ProcessingOptions.Layout.SHARED) continue;
             if (!conversion && choice == ProcessingOptions.Layout.SOURCE) continue;
             if (!conversion && !batch && collection.isBlank() && choice == ProcessingOptions.Layout.PLAYLIST) continue;
             layout.addItem(choice);
@@ -411,6 +412,9 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         tagPolicy.setEnabled(tags.isSelected() || cover.isSelected() || embedLyrics.isSelected());
         coverMode.setEnabled(exportCover.isSelected());
         coverModeRow.setVisible(exportCover.isSelected());
+        boolean shared = layout.getSelectedItem() == ProcessingOptions.Layout.SHARED;
+        if (shared && !playlist.isSelected()) playlist.setSelected(true);
+        playlist.setEnabled(!shared);
         templateRow.setVisible(layout.getSelectedItem() == ProcessingOptions.Layout.CUSTOM);
         try {
             var paths = paths(false);

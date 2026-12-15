@@ -81,6 +81,7 @@ public final class OutputPlanner {
                     Map.entry("quality", quality == null ? "" : quality), Map.entry("format", format));
             var template = switch (options.layout()) {
                 case ARTIST_ALBUM -> "{albumArtist}/{album}/{track} - {title}";
+                case SHARED -> "{albumArtist}/{album}/{track} - {title} [{id}] [{quality}]";
                 case PLAYLIST -> "{playlist}/{index} - {artist} - {title}";
                 default -> options.template();
             };

@@ -126,6 +126,7 @@ public final class MainWindow extends JFrame {
         });
 
         configureWindow();
+        musicPanel.bindBackground(this, this::closeWindow, this::busy);
         buildLayout();
         bindActions();
         refreshOutputSummary();
@@ -144,7 +145,7 @@ public final class MainWindow extends JFrame {
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
-                closeWindow();
+                if (!musicPanel.hideOnClose()) closeWindow();
             }
 
             @Override

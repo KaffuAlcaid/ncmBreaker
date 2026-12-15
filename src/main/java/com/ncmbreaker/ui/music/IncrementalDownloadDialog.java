@@ -1,6 +1,7 @@
 package com.ncmbreaker.ui.music;
 
 import com.ncmbreaker.DarkTheme;
+import com.ncmbreaker.app.FileSize;
 import com.ncmbreaker.audio.AudioResult;
 import com.ncmbreaker.download.DownloadManager.*;
 import com.ncmbreaker.netease.music.MusicModels.Song;
@@ -185,7 +186,15 @@ final class IncrementalDownloadDialog extends JDialog {
         Runnable updateSize = () -> {
             var selectedSongs = new ArrayList<Song>();
             for (int i = 0; i < items.size(); i++) if (checked[i]) selectedSongs.add(items.get(i).song());
-            size.setText("预计下载：" + DownloadSizePreview.summary(selectedSongs, sizes.get()));
+            var known = sizes.get();
+            long reused = 0;
+            for (int i = 0; i < items.size(); i++) {
+                var item = items.get(i);
+                if (!checked[i] && item.difference() == Difference.PRESENT && item.file() != null)
+                    reused += known.getOrDefault(item.song().id(), item.file().bytes());
+            }
+            size.setText("预计下载：" + DownloadSizePreview.summary(selectedSongs, known)
+                    + (reused > 0 ? "  ·  预计节省 " + FileSize.format(reused) : ""));
             size.setToolTipText(size.getText());
         };
         model.addTableModelListener(event -> {

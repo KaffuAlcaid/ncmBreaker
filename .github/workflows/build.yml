@@ -85,48 +85,103 @@ jobs:
 
       - name: Package Windows application
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: python
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $modules = (& jdeps --multi-release 17 --ignore-missing-deps `
-            --print-module-deps .\dist\ncm-breaker.jar).Trim()
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($modules)) {
-            throw 'Unable to determine Java runtime modules.'
-          }
-          # Share class constants in the runtime; compress the resulting files in the outer ZIP.
-          $jlinkOptions = '--strip-native-commands --strip-debug --no-man-pages --no-header-files --compress=1'
-          $jlinkOptions += ' --exclude-files glob:**/jvm.lib'
-          jpackage `
-            --type app-image `
-            --dest .\build\package `
-            --input .\dist `
-            --name NcmBreaker `
-            --main-jar ncm-breaker.jar `
-            --main-class com.ncmbreaker.Main `
-            --add-modules "$modules,jdk.crypto.ec" `
-            --jlink-options $jlinkOptions `
-            --app-version $env:VERSION `
-            --icon .\src\main\resources\ncm-breaker.ico
-          if ($LASTEXITCODE -ne 0) {
-            throw "jpackage failed with exit code $LASTEXITCODE."
-          }
-          # Store the embedded JAR entries so the outer ZIP can compress them together.
-          $embeddedJar = '.\build\package\NcmBreaker\app\ncm-breaker.jar'
-          $jarFiles = (New-Item -ItemType Directory -Path .\build\windows-jar).FullName
-          jar --extract --file $embeddedJar --dir $jarFiles
-          if ($LASTEXITCODE -ne 0) { throw "JAR extraction failed with exit code $LASTEXITCODE." }
-          jar --create --file $embeddedJar --no-compress `
-            --manifest "$jarFiles\META-INF\MANIFEST.MF" -C $jarFiles .
-          if ($LASTEXITCODE -ne 0) { throw "JAR rebuild failed with exit code $LASTEXITCODE." }
-          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -mm=Deflate -mx=9 `
-            ".\release\NcmBreaker-$env:VERSION-windows-x86_64.zip" .\build\package\NcmBreaker
-          if ($LASTEXITCODE -ne 0) {
-            throw "7-Zip failed with exit code $LASTEXITCODE."
-          }
-          Copy-Item `
-            -LiteralPath .\dist\ncm-breaker.jar `
-            -Destination ".\release\NcmBreaker-$env:VERSION.jar"
+          import hashlib
+          import os
+          import re
+          import shutil
+          import subprocess
+          import zipfile
+          from collections import defaultdict
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          jar = Path("dist/ncm-breaker.jar")
+          seven = shutil.which("7z.exe") or Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe"
+          csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+          work = Path("build/windows").resolve()
+          image = work / "image"
+          app = work / "NcmBreaker"
+          payload = app / "app/NcmBreaker.7z"
+          image.mkdir(parents=True)
+          payload.parent.mkdir(parents=True)
+
+          jdeps = ["jdeps", "-J-Duser.language=en", "--multi-release", "25", "--ignore-missing-deps"]
+          modules = subprocess.check_output([*jdeps, "--print-module-deps", jar], text=True).strip()
+          subprocess.run([
+              "jlink", "--add-modules", modules + ",jdk.crypto.ec", "--strip-debug",
+              "--no-man-pages", "--no-header-files", "--compress=1",
+              "--exclude-files", "glob:**/jvm.lib,glob:**/keytool.exe", "--output", image / "runtime"
+          ], check=True)
+
+          # Limit class pruning to QR and spreadsheet dependencies in the Windows copy.
+          edges = defaultdict(set)
+          listing = subprocess.check_output([*jdeps, "-verbose:class", "-filter:none", jar], text=True)
+          for line in listing.splitlines():
+              fields = line.split()
+              if len(fields) >= 4 and fields[1] == "->":
+                  edges[fields[0].split("/")[-1]].add(fields[2].split("/")[-1])
+
+          with zipfile.ZipFile(jar) as src, zipfile.ZipFile(image / jar.name, "w") as dst:
+              classes = {p[:-6].replace("/", "."): p for p in src.namelist()
+                         if p.endswith(".class") and not p.startswith("META-INF/")}
+              trim = ("org.apache.commons.", "com.google.zxing.", "org.dhatim.", "com.github.rzymek.")
+              keep = {c for c in classes if not c.startswith(trim)}
+              for path in src.namelist():
+                  if path.startswith("META-INF/services/"):
+                      keep.update(src.read(path).decode().splitlines())
+              for name, path in classes.items():
+                  # Include class names used for reflective loading.
+                  for ref in re.findall(rb"(?:com|org)(?:\.[A-Za-z0-9_$]+){2,}", src.read(path)):
+                      edges[name].add(ref.decode())
+              pending = list(keep)
+              while pending:
+                  for dep in edges[pending.pop()]:
+                      if dep in classes and dep not in keep:
+                          keep.add(dep)
+                          pending.append(dep)
+              if not {"org.dhatim.fastexcel.Workbook", "com.google.zxing.qrcode.QRCodeWriter"} <= keep:
+                  raise RuntimeError("Unable to resolve Windows JAR dependencies")
+              removed = {classes[c] for c in classes.keys() - keep}
+              for path in src.namelist():
+                  if path.startswith("com/formdev/flatlaf/natives/") and path.endswith((".so", ".dylib", "-arm64.dll")):
+                      continue
+                  if path not in removed:
+                      dst.writestr(path, src.read(path))
+
+          subprocess.run([
+              seven, "a", "-t7z", "-mx=9", "-m0=LZMA2:d=64m:fb=128", "-ms=on", "-mmt=2",
+              "-mtm=off", "-mta=off", "-mtc=off", payload, "runtime", jar.name
+          ], cwd=image, check=True)
+
+          def digest(file):
+              return hashlib.sha256(file.read_bytes()).hexdigest()
+
+          contents = work / "contents"
+          with contents.open("w", encoding="utf-8") as manifest:
+              for file in sorted(image.rglob("*")):
+                  if file.is_file():
+                      manifest.write(f"{file.relative_to(image)}|{file.stat().st_size}|{digest(file)}\n")
+          package = work / "Package.cs"
+          package.write_text(
+              f'[assembly: System.Reflection.AssemblyVersion("{version}.0")]\n'
+              'static partial class Launcher {\n'
+              f'    const string Version = "{version}";\n'
+              f'    const string Id = "{digest(payload)}";\n'
+              '}\n', encoding="utf-8")
+          subprocess.run([
+              csc, "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
+              f"/win32icon:{Path('src/main/resources/ncm-breaker.ico')}", f"/resource:{contents},contents",
+              f"/out:{app / 'NcmBreaker.exe'}", Path("src/main/windows/Launcher.cs"), package
+          ], check=True)
+
+          target = Path(f"release/NcmBreaker-{version}-windows-x86_64.zip").resolve()
+          subprocess.run([seven, "a", "-tzip", "-mm=Deflate", "-mx=9", target, app.name],
+                         cwd=work, check=True)
+          shutil.copyfile(jar, f"release/NcmBreaker-{version}.jar")
 
       - name: Package Linux application
         if: runner.os == 'Linux'

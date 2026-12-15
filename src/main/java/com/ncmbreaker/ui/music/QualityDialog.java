@@ -30,7 +30,7 @@ import java.util.function.Consumer;
 
 final class QualityDialog extends JDialog {
     record Selection(Song song, AudioQuality quality, Path directory, ProcessingOptions options,
-                     TrackMetadata metadata, AudioProcessingService processing, OutputPlanner.Context context, AudioResult existing) { }
+                     TrackMetadata metadata, AudioProcessingService processing, OutputPlanner.Context context, AudioResult existing, long bytes) { }
     private final LoginSession session;
     private final AppSettingsStore settings;
     private final AudioProcessingService preparation;
@@ -257,7 +257,7 @@ final class QualityDialog extends JDialog {
                     settings.setDirectory(AppSettingsStore.Directory.DOWNLOAD_OUTPUT, directory);
                     settings.setBatchPreferences(result.actual(), options.layout() == ProcessingOptions.Layout.PLAYLIST);
                     onDownload.accept(new Selection(song, result.actual(), directory, options, metadata, preparation,
-                            new OutputPlanner.Context(directory, context.collection(), context.index(), null, null), existing));
+                            new OutputPlanner.Context(directory, context.collection(), context.index(), null, null), existing, result.bytes()));
                     dispose();
                 } catch (CancellationException ignored) {
                 } catch (Exception exception) {

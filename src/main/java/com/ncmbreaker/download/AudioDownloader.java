@@ -33,6 +33,10 @@ public final class AudioDownloader {
     }
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
             .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final DownloadBandwidth bandwidth;
+
+    public AudioDownloader() { this(new DownloadBandwidth()); }
+    AudioDownloader(DownloadBandwidth bandwidth) { this.bandwidth = bandwidth; }
 
     public AudioResult download(AuthorizedDownload authorization, TrackMetadata metadata, OutputPlanner.Context context,
                            ProcessingOptions options, AudioProcessingService processing,
@@ -149,19 +153,18 @@ public final class AudioDownloader {
                     var digest = MessageDigest.getInstance("MD5");
                     var buffer = new byte[64 * 1024];
                     long completed = 0;
-                    long lastUpdate = 0;
-                    int length;
-                    while ((length = read(input, buffer)) != -1) {
+                    while (true) {
                         cancellation.check();
+                        int allowed = bandwidth.acquire(buffer.length, cancellation);
+                        int length = read(input, buffer, allowed);
+                        if (length < allowed) bandwidth.refund(allowed - Math.max(0, length));
+                        if (length == -1) break;
                         lastRead.set(System.nanoTime());
                         completed += length;
                         if (completed > authorization.bytes()) throw new MusicException("服务器返回的文件超过预期大小");
                         output.write(buffer, 0, length);
                         digest.update(buffer, 0, length);
-                        if (System.nanoTime() - lastUpdate > TimeUnit.MILLISECONDS.toNanos(100)) {
-                            progress.update(completed, authorization.bytes());
-                            lastUpdate = System.nanoTime();
-                        }
+                        progress.update(completed, authorization.bytes());
                     }
                     cancellation.check();
                     if (stalled.get()) throw new MusicException(MusicException.Kind.NETWORK, "下载长时间没有进展，请检查网络后重试");
@@ -170,7 +173,6 @@ public final class AudioDownloader {
                             && !HexFormat.of().formatHex(digest.digest()).equalsIgnoreCase(authorization.md5())) {
                         throw new MusicException("文件校验未通过，请重试");
                     }
-                    progress.update(completed, authorization.bytes());
                 } catch (IOException exception) {
                     cancellation.check();
                     if (stalled.get()) throw new MusicException(MusicException.Kind.NETWORK, "下载长时间没有进展，请检查网络后重试");
@@ -195,8 +197,8 @@ public final class AudioDownloader {
         return uri;
     }
 
-    private static int read(java.io.InputStream input, byte[] buffer) throws IOException {
-        try { return input.read(buffer); }
+    private static int read(java.io.InputStream input, byte[] buffer, int allowed) throws IOException {
+        try { return input.read(buffer, 0, allowed); }
         catch (IOException exception) { throw new MusicException(MusicException.Kind.NETWORK, "音频连接中断，请检查网络后重试"); }
     }
 

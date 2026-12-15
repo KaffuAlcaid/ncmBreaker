@@ -12,7 +12,7 @@ public record ProcessingOptions(
 ) {
     public enum Layout {
         CURRENT("保持现状"), SOURCE("保留输入目录结构"), ARTIST_ALBUM("按歌手 / 专辑整理"),
-        PLAYLIST("按歌单整理"), CUSTOM("自定义模板");
+        PLAYLIST("按歌单整理"), SHARED("共享曲库，按歌单生成 M3U8"), CUSTOM("自定义模板");
         private final String label;
         Layout(String label) { this.label = label; }
         @Override public String toString() { return label; }
@@ -29,6 +29,7 @@ public record ProcessingOptions(
 
     public ProcessingOptions {
         layout = Objects.requireNonNull(layout);
+        if (layout == Layout.SHARED) playlist = true;
         template = Objects.requireNonNullElse(template, "{artist}/{album}/{track} - {title}").strip();
         conflictPolicy = Objects.requireNonNull(conflictPolicy);
         sourceCleanup = Objects.requireNonNullElse(sourceCleanup, SourceCleanup.KEEP);
@@ -53,6 +54,10 @@ public record ProcessingOptions(
     public boolean needsLyrics() { return saveLyrics || embedLyrics; }
     public boolean needsCover() { return cover || exportCover; }
     public boolean needsTags() { return tags || cover || embedLyrics; }
+    public ProcessingOptions forSync() {
+        return new ProcessingOptions(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation,
+                romanization, exportCover, albumCover, true, layout, template, ConflictPolicy.RENAME, SourceCleanup.KEEP);
+    }
     public ProcessingOptions withPlaylist(boolean enabled) {
         return new ProcessingOptions(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation,
                 romanization, exportCover, albumCover, enabled, layout, template, conflictPolicy, sourceCleanup);

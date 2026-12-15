@@ -20,6 +20,9 @@ public enum AudioQuality {
         this.resourceKey = resourceKey;
     }
 
+    // The download selector lists tiers from highest to lowest.
+    public boolean below(AudioQuality minimum) { return compareTo(minimum) > 0; }
+
     public String level() { return level; }
     public String resourceKey() { return resourceKey; }
     @Override public String toString() { return label; }

@@ -29,7 +29,7 @@ public final class AppSettingsStore implements AutoCloseable {
 
     public enum Option {
         CONVERSION_TAGS(true), CONVERSION_COVER(true), DOWNLOAD_TAGS(true), DOWNLOAD_COVER(true),
-        PLAYLIST_DIRECTORIES(false), QUALITY_FALLBACK(true);
+        PLAYLIST_DIRECTORIES(false), QUALITY_FALLBACK(true), FAIL_BELOW_MINIMUM(false), CLOSE_TO_TRAY(false), DOWNLOAD_NOTIFY(true);
         private final boolean defaultValue;
         Option(boolean defaultValue) { this.defaultValue = defaultValue; }
     }
@@ -43,6 +43,7 @@ public final class AppSettingsStore implements AutoCloseable {
     private volatile Consumer<String> errorHandler = message -> { };
     private NcmFileIO.ConflictPolicy conflictPolicy = NcmFileIO.ConflictPolicy.RENAME;
     private AudioQuality batchQuality = AudioQuality.LOSSLESS;
+    private AudioQuality minimumQuality = AudioQuality.STANDARD;
     private ProcessingOptions downloadProcessing;
     private ProcessingOptions conversionProcessing;
     private String loadWarning;
@@ -129,6 +130,16 @@ public final class AppSettingsStore implements AutoCloseable {
         save();
     }
 
+    public synchronized AudioQuality minimumQuality() { return minimumQuality; }
+
+    public synchronized void setQualityFallback(boolean enabled, AudioQuality minimum, boolean failBelow) {
+        if (closed) return;
+        options.put(Option.QUALITY_FALLBACK, enabled);
+        options.put(Option.FAIL_BELOW_MINIMUM, failBelow);
+        minimumQuality = minimum;
+        save();
+    }
+
     public synchronized void setBatchPreferences(AudioQuality quality, boolean byPlaylist) {
         if (closed || batchQuality == quality && option(Option.PLAYLIST_DIRECTORIES) == byPlaylist) return;
         batchQuality = quality;
@@ -182,6 +193,10 @@ public final class AppSettingsStore implements AutoCloseable {
                 try { batchQuality = AudioQuality.valueOf(data.get("batchQuality").getAsString()); }
                 catch (RuntimeException exception) { invalidField(); }
             }
+            if (data.has("minimumQuality")) {
+                try { minimumQuality = AudioQuality.valueOf(data.get("minimumQuality").getAsString()); }
+                catch (RuntimeException exception) { invalidField(); }
+            }
             downloadProcessing = readProcessing(data, "downloadProcessing");
             conversionProcessing = readProcessing(data, "conversionProcessing");
             if (data.has("searchHistory")) {
@@ -217,6 +232,7 @@ public final class AppSettingsStore implements AutoCloseable {
         options.forEach((key, value) -> data.addProperty(key.name(), value));
         data.addProperty("conflictPolicy", conflictPolicy.name());
         data.addProperty("batchQuality", batchQuality.name());
+        data.addProperty("minimumQuality", minimumQuality.name());
         data.add("searchHistory", JSON.toJsonTree(searchHistory));
         if (downloadProcessing != null) data.add("downloadProcessing", JSON.toJsonTree(downloadProcessing));
         if (conversionProcessing != null) data.add("conversionProcessing", JSON.toJsonTree(conversionProcessing));

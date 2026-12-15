@@ -47,6 +47,8 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private final MusicController controller = new MusicController(this);
     private final MusicTableModel songs = new MusicTableModel();
     private final DownloadQueue queue = new DownloadQueue();
+    private final JButton subscriptionsButton = UiStyle.button("我的订阅");
+    private final PlaylistSubscriptions subscriptions = new PlaylistSubscriptions(queue.manager, this::showStatus);
     private final JTable songTable = new JTable(songs) {
         @Override public void changeSelection(int row, int column, boolean toggle, boolean extend) {
             if (convertColumnIndexToModel(column) == 0 && !extend) {
@@ -128,6 +130,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
     private boolean changingLookup;
     private boolean changingSongSelection;
     private long viewGeneration;
+    private DownloadBackground background;
     private boolean closed;
     private SearchSuggestions suggestions;
     private Runnable loginAction = () -> { };
@@ -155,7 +158,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         add(split, BorderLayout.CENTER);
         add(destination(), BorderLayout.SOUTH);
 
-        queue.addTableModelListener(event -> taskCountListener.accept(queue.getRowCount()));
+        queue.addTableModelListener(event -> taskCountListener.accept(queue.tasks().size()));
         queue.setSuccessListener(this::taskSucceeded);
         queue.setBatchListener(result -> {
             if (closed || result.session() != controller.session()) return;
@@ -176,17 +179,25 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         });
     }
 
+    public void bindBackground(JFrame owner, Runnable exit, java.util.function.BooleanSupplier busy) {
+        background = new DownloadBackground(owner, settings, queue, downloads, exit,
+                () -> subscriptions.busy() || choosingBatch || busy.getAsBoolean());
+        downloads.bind(background);
+    }
+
+    public boolean hideOnClose() { return background != null && background.hideOnClose(); }
+
     public void setLoginAction(Runnable action) { loginAction = action; }
     public void setShowDownloadsAction(Runnable action) { showDownloadsAction = action; }
     public void setShowMusicAction(Runnable action) { showMusicAction = action; }
     public void setTaskSuccessListener(Runnable listener) { taskSuccessListener = listener; }
     public boolean isBusy() {
-        return controller.isBusy() || queue.hasPendingTasks() || choosingBatch || showingResult || !batchResults.isEmpty();
+        return controller.isBusy() || subscriptions.busy() || queue.hasPendingTasks() || choosingBatch || showingResult || !batchResults.isEmpty();
     }
     void taskSucceeded() { if (!closed) taskSuccessListener.run(); }
     public void setTaskCountListener(IntConsumer listener) {
         taskCountListener = listener;
-        listener.accept(queue.getRowCount());
+        listener.accept(queue.tasks().size());
     }
     public JComponent downloadView() { return downloads; }
 
@@ -198,6 +209,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         resultTimer.stop();
         for (var dialog : List.copyOf(dialogs)) dialog.dispose();
         controller.setSession(session);
+        subscriptions.session(session);
     }
 
     private JPanel toolbar() {
@@ -363,7 +375,18 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
 
         var importButton = UiStyle.button("导入歌单", UiIcons.importSheet());
         importButton.addActionListener(event -> importPlaylist());
-        bottom.add(importButton, BorderLayout.SOUTH);
+        subscriptionsButton.setName("music.subscriptions");
+        subscriptionsButton.addActionListener(e -> showDialog(subscriptions.dialog(SwingUtilities.getWindowAncestor(this))));
+        bottom.add(subscriptionsButton, BorderLayout.CENTER);
+        var library = UiStyle.button("曲库体检");
+        library.setName("music.libraryCheck");
+        library.addActionListener(e -> showDialog(new LibraryDialog(SwingUtilities.getWindowAncestor(this),
+                outputDirectory(), queue.manager, controller.session())));
+        var tools = new JPanel(new GridLayout(1, 2, 6, 0));
+        tools.setOpaque(false);
+        tools.add(importButton);
+        tools.add(library);
+        bottom.add(tools, BorderLayout.SOUTH);
         side.add(bottom, BorderLayout.SOUTH);
         return side;
     }
@@ -965,7 +988,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
             cover.setSelected(selection.options().cover());
             setOutputDirectory(selection.directory());
             boolean added = selection.existing() == null
-                    ? queue.add(session, selection.song(), selection.quality(), selection.context(), selection.options(), selection.metadata(), selection.processing())
+                    ? queue.add(session, selection.song(), selection.quality(), selection.context(), selection.options(), selection.metadata(), selection.processing(), selection.bytes())
                     : queue.manager.useExisting(session, selection.song(), selection.quality(), selection.context(), selection.options(), selection.metadata(), selection.existing());
             showStatus((added ? selection.existing() == null ? "已加入下载任务：" : "已使用已有文件：" : "下载任务已存在：")
                     + selection.song().title() + "（" + selection.quality() + "）");
@@ -1008,10 +1031,10 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
                 cover.setSelected(selection.options().cover());
                 setOutputDirectory(selection.destination().baseDirectory());
                 var batch = new DownloadManager.Batch(session, content, original, selection.destination(), selection.options(), order,
-                        selection.metadata(), selection.processing(), selection.allowFallback());
+                        selection.metadata(), selection.processing(), selection.allowFallback(), selection.floor());
                 batchViews.put(batch.id, origin);
                 batch.existing.putAll(selection.existing());
-                queue.addBatch(batch, selection.songs(), selection.quality());
+                queue.addBatch(batch, selection.songs(), selection.quality(), selection.sizes());
                 showStatus(batch.tasks.isEmpty() ? batch.existing.isEmpty() ? "歌曲已在下载队列，未重复加入" : "已使用 " + batch.existing.size() + " 首已有文件"
                         : "已加入 " + batch.tasks.size() + " 首歌曲"
                         + (batch.skipped == 0 ? "" : "，另有 " + batch.skipped + " 首已在下载队列"));
@@ -1198,6 +1221,7 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         open.setEnabled(value != null);
         refresh.setEnabled(value != null);
         category.setEnabled(value != null);
+        subscriptionsButton.setEnabled(value != null);
         showStatus(value == null ? "请先登录网易云账号" : "正在读取我的歌单…");
         libraryStatus.setText(value == null ? "未登录" : " ");
         libraryStatus.setToolTipText(null);
@@ -1773,7 +1797,9 @@ public final class MusicPanel extends JPanel implements AutoCloseable {
         batchResults.clear();
         if (suggestions != null) suggestions.close();
         for (var dialog : List.copyOf(dialogs)) dialog.dispose();
+        subscriptions.session(null);
         controller.close();
+        if (background != null) background.close();
         downloads.close();
         queue.close();
     }
