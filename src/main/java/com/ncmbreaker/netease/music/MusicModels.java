@@ -1,5 +1,6 @@
 package com.ncmbreaker.netease.music;
 
+import com.ncmbreaker.audio.NeteaseInfo;
 import java.net.URI;
 import java.util.List;
 
@@ -18,8 +19,12 @@ public final class MusicModels {
     }
 
     public record Song(long id, String title, List<String> artists, String album, long albumId,
-                       String coverUrl, long durationMillis, int trackNumber, boolean detailAvailable) {
+                       String coverUrl, long durationMillis, int trackNumber, boolean detailAvailable, NeteaseInfo netease) {
         public Song { artists = List.copyOf(artists); }
+        public Song(long id, String title, List<String> artists, String album, long albumId,
+                    String coverUrl, long durationMillis, int trackNumber, boolean detailAvailable) {
+            this(id, title, artists, album, albumId, coverUrl, durationMillis, trackNumber, detailAvailable, null);
+        }
         public String artistText() { return String.join(" / ", artists); }
         public static Song missing(long id) {
             return new Song(id, "歌曲 " + id, List.of(), "", 0, "", 0, 0, false);

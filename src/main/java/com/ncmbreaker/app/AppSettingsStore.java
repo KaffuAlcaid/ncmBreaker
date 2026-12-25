@@ -16,6 +16,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.EnumMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,7 +30,8 @@ public final class AppSettingsStore implements AutoCloseable {
 
     public enum Option {
         CONVERSION_TAGS(true), CONVERSION_COVER(true), DOWNLOAD_TAGS(true), DOWNLOAD_COVER(true),
-        PLAYLIST_DIRECTORIES(false), QUALITY_FALLBACK(true), FAIL_BELOW_MINIMUM(false), CLOSE_TO_TRAY(false), DOWNLOAD_NOTIFY(true);
+        PLAYLIST_DIRECTORIES(false), QUALITY_FALLBACK(true), FAIL_BELOW_MINIMUM(false), CLOSE_TO_TRAY(false), DOWNLOAD_NOTIFY(true),
+        AUTO_CHECK_UPDATES(true);
         private final boolean defaultValue;
         Option(boolean defaultValue) { this.defaultValue = defaultValue; }
     }
@@ -46,6 +48,7 @@ public final class AppSettingsStore implements AutoCloseable {
     private AudioQuality minimumQuality = AudioQuality.STANDARD;
     private ProcessingOptions downloadProcessing;
     private ProcessingOptions conversionProcessing;
+    private long lastAutoCheckMillis;
     private String loadWarning;
     private boolean closed;
     public record SearchEntry(SearchType type, String query) { }
@@ -94,13 +97,14 @@ public final class AppSettingsStore implements AutoCloseable {
                 value.saveLyrics(), value.embedLyrics(), value.translation(), value.romanization(), value.exportCover(),
                 value.albumCover(), value.playlist(), value.layout(), value.template(),
                 conversion ? conflictPolicy : value.conflictPolicy(),
-                conversion ? value.sourceCleanup() : ProcessingOptions.SourceCleanup.KEEP);
+                conversion ? value.sourceCleanup() : ProcessingOptions.SourceCleanup.KEEP, value.neteaseLink());
         var defaults = ProcessingOptions.defaults();
         return new ProcessingOptions(option(conversion ? Option.CONVERSION_TAGS : Option.DOWNLOAD_TAGS),
                 option(conversion ? Option.CONVERSION_COVER : Option.DOWNLOAD_COVER), false, false, false, false,
                 false, false, false, false, false,
                 !conversion && option(Option.PLAYLIST_DIRECTORIES) ? ProcessingOptions.Layout.PLAYLIST : ProcessingOptions.Layout.CURRENT,
-                defaults.template(), conversion ? conflictPolicy : defaults.conflictPolicy());
+                defaults.template(), conversion ? conflictPolicy : defaults.conflictPolicy(),
+                ProcessingOptions.SourceCleanup.KEEP, defaults.neteaseLink());
     }
 
     public synchronized void setProcessing(boolean conversion, ProcessingOptions value) {
@@ -122,6 +126,16 @@ public final class AppSettingsStore implements AutoCloseable {
         if (closed || option(key) == value) return;
         options.put(key, value);
         save();
+    }
+
+    public synchronized boolean beginAutomaticUpdateCheck() {
+        if (closed || !option(Option.AUTO_CHECK_UPDATES)) return false;
+        long now = System.currentTimeMillis();
+        if (lastAutoCheckMillis > 0 && lastAutoCheckMillis <= now
+                && now - lastAutoCheckMillis < Duration.ofDays(1).toMillis()) return false;
+        lastAutoCheckMillis = now;
+        save();
+        return true;
     }
 
     public synchronized void setConflictPolicy(NcmFileIO.ConflictPolicy value) {
@@ -197,6 +211,10 @@ public final class AppSettingsStore implements AutoCloseable {
                 try { minimumQuality = AudioQuality.valueOf(data.get("minimumQuality").getAsString()); }
                 catch (RuntimeException exception) { invalidField(); }
             }
+            if (data.has("lastAutoCheckMillis")) {
+                try { lastAutoCheckMillis = data.get("lastAutoCheckMillis").getAsLong(); }
+                catch (RuntimeException exception) { invalidField(); }
+            }
             downloadProcessing = readProcessing(data, "downloadProcessing");
             conversionProcessing = readProcessing(data, "conversionProcessing");
             if (data.has("searchHistory")) {
@@ -218,7 +236,9 @@ public final class AppSettingsStore implements AutoCloseable {
     private ProcessingOptions readProcessing(JsonObject data, String key) {
         if (!data.has(key)) return null;
         try {
-            var value = JSON.fromJson(data.get(key), ProcessingOptions.class);
+            var fields = data.getAsJsonObject(key);
+            if (!fields.has("neteaseLink")) fields.addProperty("neteaseLink", ProcessingOptions.defaults().neteaseLink());
+            var value = JSON.fromJson(fields, ProcessingOptions.class);
             if (value == null) throw new IllegalArgumentException();
             OutputPlanner.validate(value);
             return value;
@@ -233,6 +253,7 @@ public final class AppSettingsStore implements AutoCloseable {
         data.addProperty("conflictPolicy", conflictPolicy.name());
         data.addProperty("batchQuality", batchQuality.name());
         data.addProperty("minimumQuality", minimumQuality.name());
+        if (lastAutoCheckMillis > 0) data.addProperty("lastAutoCheckMillis", lastAutoCheckMillis);
         data.add("searchHistory", JSON.toJsonTree(searchHistory));
         if (downloadProcessing != null) data.add("downloadProcessing", JSON.toJsonTree(downloadProcessing));
         if (conversionProcessing != null) data.add("conversionProcessing", JSON.toJsonTree(conversionProcessing));

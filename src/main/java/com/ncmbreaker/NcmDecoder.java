@@ -19,7 +19,8 @@ public final class NcmDecoder {
     private static final byte[] CORE_KEY = "hzHRAmso5kInbaxW".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] METADATA_KEY = "#14ljk_!\\]&0U<'(".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] KEY_PREFIX = "neteasecloudmusic".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] METADATA_PREFIX = "163 key(Don't modify):".getBytes(StandardCharsets.US_ASCII);
+    public static final String TAG_PREFIX = "163 key(Don't modify):";
+    private static final byte[] METADATA_PREFIX = TAG_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final byte[] JSON_PREFIX = "music:".getBytes(StandardCharsets.US_ASCII);
 
     public record Metadata(
@@ -55,6 +56,17 @@ public final class NcmDecoder {
     Metadata decodeMetadata(byte[] encryptedMetadata) throws DecodingException {
         var encoded = encryptedMetadata.clone();
         xor(encoded, 0x63);
+        return decodeTag(encoded);
+    }
+
+    public static String encodeTag(String json) throws GeneralSecurityException {
+        var cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(METADATA_KEY, "AES"));
+        var text = new String(JSON_PREFIX, StandardCharsets.US_ASCII) + json;
+        return TAG_PREFIX + Base64.getEncoder().encodeToString(cipher.doFinal(text.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    public static Metadata decodeTag(byte[] encoded) throws DecodingException {
         if (!startsWith(encoded, METADATA_PREFIX)) {
             throw new DecodingException("元数据区前缀不匹配");
         }

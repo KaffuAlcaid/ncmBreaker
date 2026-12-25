@@ -26,7 +26,9 @@ public final class AudioTagWriter {
     public static byte[] write(Path source, String format, TrackMetadata metadata, ProcessingOptions options,
                                String lyrics, byte[] containerCover, CoverSource coverSource,
                                DownloadCancellation cancellation, List<AudioResult.Warning> warnings) throws Exception {
-        if (!options.needsTags() && !options.exportCover()) return new byte[0];
+        boolean link = options.writesNeteaseLink(format);
+        if (!link && !options.tags() && !options.cover() && !options.embedLyrics() && !options.exportCover())
+            return new byte[0];
         byte[] selectedCover = containerCover;
         if (!TAGGABLE_FORMATS.contains(format)) {
             if (options.needsTags()) warnings.add(new AudioResult.Warning(TAGS, "此格式已保存，标签保持原样"));
@@ -40,6 +42,15 @@ public final class AudioTagWriter {
             cancellation.check();
             var audio = AudioFileIO.read(temporary.toFile());
             var tag = audio.getTagOrCreateAndSetDefault();
+            String association = null;
+            var notes = link ? NeteaseTag.notes(tag) : List.<String>of();
+            if (link) {
+                try {
+                    association = NeteaseTag.prepare(NeteaseTag.read(tag), metadata, format, audio.getAudioHeader());
+                } catch (Exception e) {
+                    warnings.add(new AudioResult.Warning(NETEASE_LINK, "未写入网易云关联信息：" + e.getMessage()));
+                }
+            }
             boolean changed = false;
             if (options.tags()) {
                 changed |= set(tag, FieldKey.TITLE, options.replaceExisting(), metadata.title());
@@ -73,9 +84,14 @@ public final class AudioTagWriter {
                     }
                 }
             }
+            if (association != null) changed |= NeteaseTag.write(tag, association);
             cancellation.check();
             if (changed) {
                 audio.commit();
+                if (association != null) {
+                    var savedTag = AudioFileIO.read(temporary.toFile()).getTag();
+                    NeteaseTag.verify(savedTag, association, notes);
+                }
                 cancellation.check();
                 Files.move(temporary, source, StandardCopyOption.REPLACE_EXISTING);
             }

@@ -1,6 +1,8 @@
 package com.ncmbreaker.ui.support;
 
 import com.ncmbreaker.DarkTheme;
+import com.ncmbreaker.app.AppSettingsStore;
+import com.ncmbreaker.app.AppSettingsStore.Option;
 import com.ncmbreaker.app.AppVersion;
 import com.ncmbreaker.app.ApplicationPaths;
 import com.ncmbreaker.app.UpdateChecker;
@@ -21,12 +23,14 @@ import java.util.function.Consumer;
 
 public final class AboutDialog extends JDialog {
     private final JLabel updateStatus = new JLabel();
-    private final JButton checkOrDownloadButton = UiStyle.button("检查更新", UiIcons.refresh());
+    private final JButton checkButton = UiStyle.button("检查更新", UiIcons.refresh());
+    private final JButton downloadButton = UiStyle.primaryButton("前往下载", UiIcons.externalLink());
     private final Consumer<ReleaseInfo> onReleaseFound;
     private ReleaseInfo latestRelease;
     private SwingWorker<ReleaseInfo, Void> checkWorker;
 
-    public AboutDialog(Window owner, ReleaseInfo cachedRelease, Consumer<ReleaseInfo> onReleaseFound) {
+    public AboutDialog(Window owner, AppSettingsStore settings, ReleaseInfo cachedRelease,
+                       Runnable stopAutomaticCheck, Consumer<ReleaseInfo> onReleaseFound) {
         super(owner, "关于 NCM Breaker", ModalityType.APPLICATION_MODAL);
         this.latestRelease = cachedRelease;
         this.onReleaseFound = onReleaseFound;
@@ -92,7 +96,22 @@ public final class AboutDialog extends JDialog {
         gbc.insets = new Insets(6, 0, 2, 0);
         updateStatus.setFont(updateStatus.getFont().deriveFont(12.5f));
         updateStatus.putClientProperty("html.disable", Boolean.TRUE);
-        card.add(updateStatus, gbc);
+        var statusRow = new JPanel(new BorderLayout(8, 0));
+        statusRow.setOpaque(false);
+        statusRow.add(updateStatus, BorderLayout.CENTER);
+        statusRow.add(downloadButton, BorderLayout.EAST);
+        card.add(statusRow, gbc);
+
+        var automatic = new JCheckBox("启动时自动检查更新（每 24 小时最多一次）", settings.option(Option.AUTO_CHECK_UPDATES));
+        automatic.setOpaque(false);
+        automatic.addActionListener(event -> {
+            settings.setOption(Option.AUTO_CHECK_UPDATES, automatic.isSelected());
+            if (!automatic.isSelected()) stopAutomaticCheck.run();
+        });
+        gbc.gridx = 0;
+        gbc.gridy = 4;
+        gbc.gridwidth = 2;
+        card.add(automatic, gbc);
 
         root.add(card, BorderLayout.CENTER);
 
@@ -113,16 +132,14 @@ public final class AboutDialog extends JDialog {
 
         var rightActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         rightActions.setOpaque(false);
-        checkOrDownloadButton.addActionListener(event -> {
-            if (latestRelease != null && latestRelease.updateAvailable()) {
-                browse(latestRelease.url());
-            } else {
-                triggerCheck();
-            }
+        downloadButton.addActionListener(event -> browse(latestRelease.url()));
+        checkButton.addActionListener(event -> {
+            stopAutomaticCheck.run();
+            triggerCheck();
         });
         var closeBtn = UiStyle.button("关闭");
         closeBtn.addActionListener(event -> dispose());
-        rightActions.add(checkOrDownloadButton);
+        rightActions.add(checkButton);
         rightActions.add(closeBtn);
         footer.add(rightActions, BorderLayout.EAST);
 
@@ -147,42 +164,39 @@ public final class AboutDialog extends JDialog {
 
     private void applyReleaseState(ReleaseInfo info) {
         this.latestRelease = info;
+        downloadButton.setVisible(info != null && info.updateAvailable());
+        checkButton.setText(info == null ? "检查更新" : "重新检查");
         if (info == null) {
             updateStatus.setForeground(DarkTheme.MUTED);
             updateStatus.setText("点击“检查更新”获取最新版本信息");
-            UiStyle.button(checkOrDownloadButton);
-            checkOrDownloadButton.setText("检查更新");
-            checkOrDownloadButton.setIcon(UiIcons.refresh());
         } else if (info.updateAvailable()) {
             updateStatus.setForeground(DarkTheme.SUCCESS);
             updateStatus.setText("发现新版本 " + info.tagName());
-            UiStyle.primary(checkOrDownloadButton);
-            checkOrDownloadButton.setText("前往下载 " + info.tagName());
-            checkOrDownloadButton.setIcon(UiIcons.externalLink());
         } else {
             updateStatus.setForeground(DarkTheme.TEXT);
             updateStatus.setText("当前已是最新版本（v" + AppVersion.current() + "）");
-            UiStyle.button(checkOrDownloadButton);
-            checkOrDownloadButton.setText("重新检查");
-            checkOrDownloadButton.setIcon(UiIcons.refresh());
         }
     }
 
     private void triggerCheck() {
         if (checkWorker != null) return;
-        checkOrDownloadButton.setEnabled(false);
+        checkButton.setEnabled(false);
+        downloadButton.setVisible(false);
         updateStatus.setForeground(DarkTheme.MUTED);
-        updateStatus.setText("正在连接 GitHub 检查最新版本…");
+        updateStatus.setToolTipText(null);
+        updateStatus.setText("正在检查更新…");
         checkWorker = new SwingWorker<>() {
             @Override protected ReleaseInfo doInBackground() throws Exception {
                 return UpdateChecker.checkLatest();
             }
             @Override protected void done() {
                 checkWorker = null;
-                checkOrDownloadButton.setEnabled(true);
+                if (!isDisplayable()) return;
+                checkButton.setEnabled(true);
                 try {
                     var info = get();
                     applyReleaseState(info);
+                    pack();
                     if (onReleaseFound != null) onReleaseFound.accept(info);
                 } catch (CancellationException ignored) {
                 } catch (InterruptedException exception) {
@@ -192,6 +206,7 @@ public final class AboutDialog extends JDialog {
                     var detail = cause == null || cause.getMessage() == null ? "请检查网络后重试" : cause.getMessage();
                     updateStatus.setForeground(DarkTheme.WARNING);
                     updateStatus.setText(detail);
+                    updateStatus.setToolTipText(detail);
                 }
             }
         };

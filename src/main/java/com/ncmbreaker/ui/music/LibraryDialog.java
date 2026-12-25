@@ -28,6 +28,7 @@ final class LibraryDialog extends JDialog {
     private final JLabel status = new JLabel("选择音乐目录，检查歌曲信息、封面、歌词和重复文件");
     private final JComboBox<Object> filter = new JComboBox<>();
     private final JButton scan = UiStyle.button("开始检查");
+    private final JCheckBox checkLinks = new JCheckBox("检查网易云关联");
     private final JButton browse = UiStyle.button("选择目录");
     private final JButton match = UiStyle.button("匹配歌曲");
     private final JButton repair = UiStyle.primaryButton("修复所选");
@@ -71,10 +72,13 @@ final class LibraryDialog extends JDialog {
         var bar = new JPanel(new BorderLayout(10, 0));
         bar.add(folder, BorderLayout.CENTER);
         var controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        checkLinks.setToolTipText("读取 MP3 和 FLAC 的网易云关联信息。补写前需确认匹配的歌曲和修复项目");
+        controls.add(checkLinks);
         controls.add(browse);
         controls.add(scan);
         filter.addItem("全部文件");
-        for (var issue : Issue.values()) filter.addItem(issue);
+        for (var issue : Issue.values())
+            if (issue != Issue.NETEASE_LINK && issue != Issue.LINK_CONFLICT) filter.addItem(issue);
         UiStyle.comboBox(filter);
         controls.add(filter);
         bar.add(controls, BorderLayout.EAST);
@@ -109,6 +113,18 @@ final class LibraryDialog extends JDialog {
         bottom.add(actions, BorderLayout.EAST);
         root.add(bottom, BorderLayout.SOUTH);
         filter.addActionListener(e -> refresh());
+        checkLinks.addActionListener(e -> {
+            items.clear();
+            if (checkLinks.isSelected()) {
+                filter.addItem(Issue.NETEASE_LINK);
+                filter.addItem(Issue.LINK_CONFLICT);
+            } else {
+                filter.removeItem(Issue.NETEASE_LINK);
+                filter.removeItem(Issue.LINK_CONFLICT);
+            }
+            refresh();
+            status.setText("点击「开始检查」以应用新的检查范围");
+        });
         browse.addActionListener(e -> {
             var chooser = new JFileChooser(directory.toFile());
             chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
@@ -133,6 +149,7 @@ final class LibraryDialog extends JDialog {
         boolean idle = worker == null;
         int count = table.getSelectedRowCount();
         browse.setEnabled(idle);
+        checkLinks.setEnabled(idle);
         scan.setEnabled(idle);
         filter.setEnabled(idle);
         match.setEnabled(idle && count == 1 && session != null);
@@ -167,7 +184,8 @@ final class LibraryDialog extends JDialog {
     }
 
     private void scan() {
-        run("正在检查曲库…", () -> LibraryCheck.scan(directory, manager.library(), cancel,
+        boolean links = checkLinks.isSelected();
+        run("正在检查曲库…", () -> LibraryCheck.scan(directory, manager.library(), links, cancel,
                 n -> SwingUtilities.invokeLater(() -> status.setText("已检查 " + n + " 首，正在比对文件…"))), result -> {
             items.clear();
             items.addAll(result);
@@ -196,15 +214,20 @@ final class LibraryDialog extends JDialog {
 
     private void repair(List<Item> selection) {
         var fields = new LinkedHashMap<Issue, JCheckBox>();
-        for (var issue : List.of(Issue.TAGS, Issue.COVER, Issue.LYRICS))
-            fields.put(issue, new JCheckBox(issue.toString().replace("缺少", "补全"), true));
         var targets = selection.stream().filter(Item::repairable).toList();
         if (targets.isEmpty()) { status.setText("请先匹配需要补全的歌曲"); return; }
+        for (var issue : List.of(Issue.TAGS, Issue.COVER, Issue.LYRICS, Issue.NETEASE_LINK)) {
+            if (targets.stream().anyMatch(item -> item.issues.contains(issue)))
+                fields.put(issue, new JCheckBox(issue.toString().replace("缺少", "补全"), issue != Issue.NETEASE_LINK));
+        }
         if (JOptionPane.showOptionDialog(this, new Object[]{"仅补全 " + targets.size() + " 首已匹配歌曲的缺失内容，保留已有标签。",
                 fields.values().toArray()}, "修复歌曲", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, new String[]{"开始修复", "取消"}, "开始修复") != 0) return;
         fields.values().removeIf(box -> !box.isSelected());
-        if (fields.isEmpty()) return;
+        if (fields.isEmpty()) {
+            status.setText("未选择修复项目，文件未修改");
+            return;
+        }
         var service = new AudioProcessingService(session);
         run("正在修复歌曲…", () -> {
             var results = new HashMap<Item, Item>();

@@ -8,7 +8,7 @@ public record ProcessingOptions(
         boolean saveLyrics, boolean embedLyrics, boolean translation, boolean romanization,
         boolean exportCover, boolean albumCover, boolean playlist,
         Layout layout, String template, ConflictPolicy conflictPolicy,
-        SourceCleanup sourceCleanup
+        SourceCleanup sourceCleanup, boolean neteaseLink
 ) {
     public enum Layout {
         CURRENT("保持现状"), SOURCE("保留输入目录结构"), ARTIST_ALBUM("按歌手 / 专辑整理"),
@@ -42,28 +42,29 @@ public record ProcessingOptions(
             Layout layout, String template, ConflictPolicy conflictPolicy
     ) {
         this(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation, romanization,
-                exportCover, albumCover, playlist, layout, template, conflictPolicy, SourceCleanup.KEEP);
+                exportCover, albumCover, playlist, layout, template, conflictPolicy, SourceCleanup.KEEP, false);
     }
 
     public static ProcessingOptions defaults() {
         return new ProcessingOptions(true, true, false, false, false, false, false, false,
                 false, false, false, Layout.CURRENT, "{artist}/{album}/{track} - {title}",
-                ConflictPolicy.RENAME, SourceCleanup.KEEP);
+                ConflictPolicy.RENAME, SourceCleanup.KEEP, true);
     }
 
     public boolean needsLyrics() { return saveLyrics || embedLyrics; }
     public boolean needsCover() { return cover || exportCover; }
-    public boolean needsTags() { return tags || cover || embedLyrics; }
+    public boolean needsTags() { return tags || cover || embedLyrics || neteaseLink; }
+    public boolean writesNeteaseLink(String format) { return neteaseLink && NeteaseTag.supported(format); }
     public ProcessingOptions forSync() {
         return new ProcessingOptions(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation,
-                romanization, exportCover, albumCover, true, layout, template, ConflictPolicy.RENAME, SourceCleanup.KEEP);
+                romanization, exportCover, albumCover, true, layout, template, ConflictPolicy.RENAME, SourceCleanup.KEEP, neteaseLink);
     }
     public ProcessingOptions withPlaylist(boolean enabled) {
         return new ProcessingOptions(tags, cover, enrich, replaceExisting, saveLyrics, embedLyrics, translation,
-                romanization, exportCover, albumCover, enabled, layout, template, conflictPolicy, sourceCleanup);
+                romanization, exportCover, albumCover, enabled, layout, template, conflictPolicy, sourceCleanup, neteaseLink);
     }
     public ProcessingOptions metadataOnly() {
         return new ProcessingOptions(false, false, true, false, false, false, false, false, false, false, false,
-                layout, template, conflictPolicy, SourceCleanup.KEEP);
+                layout, template, conflictPolicy, SourceCleanup.KEEP, false);
     }
 }

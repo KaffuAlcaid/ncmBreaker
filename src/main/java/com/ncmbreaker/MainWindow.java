@@ -150,8 +150,7 @@ public final class MainWindow extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
-                startupUpdateTimer.stop();
-                if (updateCheckWorker != null) updateCheckWorker.cancel(true);
+                stopAutomaticCheck();
                 if (detectWorker != null) detectWorker.cancel(true);
                 settings.close();
                 starInvitation.close();
@@ -629,19 +628,24 @@ public final class MainWindow extends JFrame {
     }
 
     private void showAboutDialog() {
-        var dialog = new AboutDialog(this, latestRelease, this::applyReleaseInfo);
+        var dialog = new AboutDialog(this, settings, latestRelease, this::stopAutomaticCheck, this::applyReleaseInfo);
         dialog.setVisible(true);
     }
 
+    private void stopAutomaticCheck() {
+        startupUpdateTimer.stop();
+        if (updateCheckWorker != null) updateCheckWorker.cancel(true);
+    }
+
     private void checkUpdatesQuietly() {
-        if (closing || updateCheckWorker != null) return;
+        if (closing || updateCheckWorker != null || !settings.beginAutomaticUpdateCheck()) return;
         updateCheckWorker = new SwingWorker<>() {
             @Override protected ReleaseInfo doInBackground() throws Exception {
-                return UpdateChecker.checkLatest();
+                return UpdateChecker.checkAutomatically();
             }
             @Override protected void done() {
                 updateCheckWorker = null;
-                if (closing) return;
+                if (closing || isCancelled()) return;
                 try {
                     applyReleaseInfo(get());
                 } catch (Exception ignored) {
@@ -966,10 +970,7 @@ public final class MainWindow extends JFrame {
 
     private void closeWindow() {
         closing = true;
-        startupUpdateTimer.stop();
-        if (updateCheckWorker != null) {
-            updateCheckWorker.cancel(true);
-        }
+        stopAutomaticCheck();
         if (detectWorker != null) {
             detectWorker.cancel(true);
         }
@@ -1477,6 +1478,10 @@ public final class MainWindow extends JFrame {
                     || options.sourceCleanup() == ProcessingOptions.SourceCleanup.KEEP
                     || result.outcome() != AudioResult.Outcome.WRITTEN) {
                 return null;
+            }
+            if (options.writesNeteaseLink(result.format()) && result.warnings().stream().anyMatch(w ->
+                    w.code() == AudioResult.WarningCode.NETEASE_LINK || w.code() == AudioResult.WarningCode.TAGS)) {
+                return new CleanupResult(false, "标签未确认，已保留原文件");
             }
             try {
                 var target = result.file();

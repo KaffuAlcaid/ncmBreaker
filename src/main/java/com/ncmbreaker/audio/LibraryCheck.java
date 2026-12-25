@@ -17,7 +17,8 @@ public final class LibraryCheck {
 
     public enum Issue {
         TAGS("缺少歌曲信息"), COVER("缺少封面"), LYRICS("缺少歌词"), DUPLICATE("文件重复"),
-        VERSIONS("多个版本"), UNREADABLE("无法读取");
+        VERSIONS("多个版本"), UNREADABLE("无法读取"), NETEASE_LINK("缺少网易云关联信息"),
+        LINK_CONFLICT("网易云关联异常");
         private final String label;
         Issue(String label) { this.label = label; }
         @Override public String toString() { return label; }
@@ -32,6 +33,7 @@ public final class LibraryCheck {
         public final FileRecord record;
         public String title = "", artist = "", note = "", encoding = "";
         public TrackMetadata metadata;
+        private boolean checkLinks;
         public int duplicate;
 
         private Item(Path path, FileRecord record) throws IOException {
@@ -46,7 +48,8 @@ public final class LibraryCheck {
 
         public boolean repairable() {
             return metadata != null && !issues.contains(Issue.UNREADABLE)
-                    && (issues.contains(Issue.TAGS) || issues.contains(Issue.COVER) || issues.contains(Issue.LYRICS));
+                    && (issues.contains(Issue.TAGS) || issues.contains(Issue.COVER) || issues.contains(Issue.LYRICS)
+                    || issues.contains(Issue.NETEASE_LINK));
         }
     }
 
@@ -56,6 +59,21 @@ public final class LibraryCheck {
             var header = audio.getAudioHeader();
             item.encoding = item.format.toUpperCase(Locale.ROOT) + " · " + header.getBitRate() + " kbps";
             var tag = audio.getTagOrCreateAndSetDefault();
+            if (item.checkLinks && NeteaseTag.supported(item.format)) {
+                var link = NeteaseTag.read(tag);
+                if (link.missing()) {
+                    item.issues.add(Issue.NETEASE_LINK);
+                } else if (!link.problem().isEmpty()) {
+                    item.issues.add(Issue.LINK_CONFLICT);
+                    item.note = link.problem();
+                } else if (item.metadata == null || item.metadata.songId() == 0) {
+                    item.metadata = link.track();
+                } else if (item.metadata.songId() != link.track().songId()) {
+                    item.issues.add(Issue.LINK_CONFLICT);
+                    item.note = "文件与下载记录的歌曲 ID 不一致";
+                    item.metadata = null;
+                }
+            }
             item.title = tag.getFirst(FieldKey.TITLE);
             item.artist = tag.getFirst(FieldKey.ARTIST);
             if (item.title.isBlank() || item.artist.isBlank() || tag.getFirst(FieldKey.ALBUM).isBlank())
@@ -71,7 +89,7 @@ public final class LibraryCheck {
         }
     }
 
-    public static List<Item> scan(Path directory, Map<Path, FileRecord> records, DownloadCancellation cancel,
+    public static List<Item> scan(Path directory, Map<Path, FileRecord> records, boolean checkLinks, DownloadCancellation cancel,
                                   IntConsumer progress) throws Exception {
         var items = new ArrayList<Item>();
         var sizes = new HashMap<Long, List<Item>>();
@@ -85,6 +103,7 @@ public final class LibraryCheck {
                 if (!name.matches("(?i).+\\.(mp3|flac|m4a|ogg|wav)") || name.startsWith(".ncm-breaker-")
                         || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
                 var item = new Item(path, records.get(path));
+                item.checkLinks = checkLinks;
                 inspect(item);
                 items.add(item);
                 sizes.computeIfAbsent(item.size, k -> new ArrayList<>()).add(item);
@@ -129,8 +148,10 @@ public final class LibraryCheck {
         boolean tags = selected.contains(Issue.TAGS) && item.issues.contains(Issue.TAGS);
         boolean cover = selected.contains(Issue.COVER) && item.issues.contains(Issue.COVER);
         boolean lyrics = selected.contains(Issue.LYRICS) && item.issues.contains(Issue.LYRICS);
+        boolean link = selected.contains(Issue.NETEASE_LINK) && item.issues.contains(Issue.NETEASE_LINK);
         var options = new ProcessingOptions(tags, cover, tags || cover, false, false, lyrics, false,
-                false, false, false, false, ProcessingOptions.Layout.CURRENT, "", NcmFileIO.ConflictPolicy.SKIP);
+                false, false, false, false, ProcessingOptions.Layout.CURRENT, "", NcmFileIO.ConflictPolicy.SKIP,
+                ProcessingOptions.SourceCleanup.KEEP, link);
         var prepared = service.prepare(item.metadata, options, cancel);
         var warnings = new ArrayList<>(prepared.warnings());
         cancel.check();
@@ -143,6 +164,7 @@ public final class LibraryCheck {
         if (item.record != null && item.record.bytes() == item.size && item.record.modified() == item.modified)
             manager.updated(item.record);
         var updated = new Item(item.path, manager.library().get(item.path));
+        updated.checkLinks = item.checkLinks;
         updated.metadata = metadata;
         inspect(updated);
         if (warnings.isEmpty()) updated.note = "已检查并补全";

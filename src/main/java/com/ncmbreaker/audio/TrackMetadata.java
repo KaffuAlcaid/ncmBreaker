@@ -13,7 +13,11 @@ import java.util.Objects;
 
 public record TrackMetadata(long songId, String title, List<String> artists, long albumId, String album,
                             List<String> albumArtists, int track, int disc, String year,
-                            String coverUrl, long durationMillis) {
+                            String coverUrl, long durationMillis, NeteaseInfo netease) {
+    public TrackMetadata(long songId, String title, List<String> artists, long albumId, String album,
+                         List<String> albumArtists, int track, int disc, String year, String coverUrl, long durationMillis) {
+        this(songId, title, artists, albumId, album, albumArtists, track, disc, year, coverUrl, durationMillis, null);
+    }
     public TrackMetadata {
         title = clean(title); album = clean(album); year = clean(year); coverUrl = clean(coverUrl);
         artists = names(artists); albumArtists = names(albumArtists);
@@ -23,7 +27,7 @@ public record TrackMetadata(long songId, String title, List<String> artists, lon
 
     public static TrackMetadata fromSong(Song song) {
         return new TrackMetadata(song.id(), song.detailAvailable() ? song.title() : "", song.artists(), song.albumId(), song.album(),
-                List.of(), song.trackNumber(), 0, "", song.coverUrl(), song.durationMillis());
+                List.of(), song.trackNumber(), 0, "", song.coverUrl(), song.durationMillis(), song.netease());
     }
 
     public static TrackMetadata fromNcm(NcmDecoder.Metadata metadata) {
@@ -31,24 +35,26 @@ public record TrackMetadata(long songId, String title, List<String> artists, lon
         return new TrackMetadata(number(json, "musicId"), metadata.title(), metadata.artists(),
                 number(json, "albumId"), metadata.album(), artistNames(json.get("albumArtist")),
                 positiveInt(json, "trackNumber", "no"), positiveInt(json, "discNumber", "cd"),
-                year(json), text(json, "albumPic"), number(json, "duration"));
+                year(json), text(json, "albumPic"), number(json, "duration"), NeteaseInfo.fromTag(json));
     }
 
     public static TrackMetadata fromSongJson(JsonObject item) {
         var album = object(item, "al");
         return new TrackMetadata(number(item, "id"), text(item, "name"), artistNames(item.get("ar")),
                 number(album, "id"), text(album, "name"), List.of(), positiveInt(item, "no", "trackNumber"),
-                positiveInt(item, "cd", "discNumber"), year(item), text(album, "picUrl"), number(item, "dt"));
+                positiveInt(item, "cd", "discNumber"), year(item), text(album, "picUrl"), number(item, "dt"),
+                NeteaseInfo.fromSong(item));
     }
 
     public TrackMetadata fillMissing(TrackMetadata other) {
-        if (other == null) return this;
+        if (other == null || (songId > 0 && other.songId > 0 && songId != other.songId)) return this;
         return new TrackMetadata(songId > 0 ? songId : other.songId, title.isBlank() ? other.title : title,
                 artists.isEmpty() ? other.artists : artists, albumId > 0 ? albumId : other.albumId,
                 album.isBlank() ? other.album : album, albumArtists.isEmpty() ? other.albumArtists : albumArtists,
                 track > 0 ? track : other.track, disc > 0 ? disc : other.disc,
                 year.isBlank() ? other.year : year, coverUrl.isBlank() ? other.coverUrl : coverUrl,
-                durationMillis > 0 ? durationMillis : other.durationMillis);
+                durationMillis > 0 ? durationMillis : other.durationMillis,
+                netease == null ? other.netease : netease.fillMissing(other.netease));
     }
 
     public String artistText() { return String.join(" / ", artists); }

@@ -72,7 +72,8 @@ final class RecoveryDialog extends JDialog {
             var task = rows.get(index).tasks().get(0);
             var options = task.options;
             details.setText("来源：" + task.sourceName() + "  ·  文件组织：" + options.layout()
-                    + "  ·  标签：" + (options.tags() ? "写入" : "不写入") + "  ·  封面：" + (options.cover() ? "嵌入" : "不嵌入")
+                    + "  ·  歌曲信息：" + (options.tags() ? "写入" : "不写入") + "  ·  封面：" + (options.cover() ? "嵌入" : "不嵌入")
+                    + (options.neteaseLink() ? "  ·  保留网易云关联" : "")
                     + "  ·  歌词：" + (options.saveLyrics() ? "保存 LRC" : "不保存 LRC") + (options.embedLyrics() ? " / 内嵌" : "")
                     + "\n保存目录：" + task.directory
                     + (task.session == null ? "\n提示：此批次需先登录原网易云账号后继续" : ""));

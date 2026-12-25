@@ -25,6 +25,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
 
     private final JCheckBox tags = check("写入歌曲信息");
     private final JCheckBox cover = check("嵌入专辑封面");
+    private final JCheckBox neteaseLink = check("保留网易云音乐关联信息");
     private final JCheckBox enrich = check("联网补全歌曲与专辑资料");
     private final JComboBox<String> tagPolicy = new JComboBox<>(new String[]{"仅补缺失字段", "覆盖已有字段"});
     private final JCheckBox saveLyrics = check("保存同名 LRC");
@@ -73,6 +74,8 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
 
         tags.setSelected(initial.tags());
         cover.setSelected(initial.cover());
+        neteaseLink.setSelected(initial.neteaseLink());
+        neteaseLink.setToolTipText("将歌曲关联信息保存在 MP3 或 FLAC 文件中，便于网易云音乐客户端识别对应歌曲");
         enrich.setSelected(initial.enrich());
         tagPolicy.setSelectedIndex(initial.replaceExisting() ? 1 : 0);
         saveLyrics.setSelected(initial.saveLyrics());
@@ -172,7 +175,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         var metaCard = sectionCard("标签与歌词" + (!online ? "（联网项需先登录）" : ""));
         metaCard.add(pair(tags, cover));
         metaCard.add(pair(saveLyrics, embedLyrics));
-        metaCard.add(row(enrich));
+        metaCard.add(pair(neteaseLink, enrich));
         add(metaCard);
         add(Box.createVerticalStrut(8));
 
@@ -225,7 +228,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
         problemRow.setBorder(BorderFactory.createEmptyBorder(6, 4, 0, 4));
         add(problemRow);
 
-        for (var checkbox : List.of(tags, cover, enrich, saveLyrics, embedLyrics, translation, romanization, exportCover, playlist)) {
+        for (var checkbox : List.of(tags, cover, neteaseLink, enrich, saveLyrics, embedLyrics, translation, romanization, exportCover, playlist)) {
             checkbox.addActionListener(event -> changed());
         }
         enrich.addActionListener(event -> refreshMetadata());
@@ -361,7 +364,7 @@ public final class ProcessingOptionsPanel extends JPanel implements Scrollable {
                 saveLyrics.isSelected(), embedLyrics.isSelected(), translation.isSelected(), romanization.isSelected(),
                 exportCover.isSelected(), coverMode.getSelectedIndex() == 1, playlist.isVisible() && playlist.isSelected(),
                 (ProcessingOptions.Layout) layout.getSelectedItem(), template.getText(),
-                NcmFileIO.ConflictPolicy.values()[conflict.getSelectedIndex()], cleanup);
+                NcmFileIO.ConflictPolicy.values()[conflict.getSelectedIndex()], cleanup, neteaseLink.isSelected());
         OutputPlanner.validate(value);
         return value;
     }

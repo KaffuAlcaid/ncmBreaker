@@ -6,6 +6,7 @@ import com.ncmbreaker.netease.auth.LoginSession;
 import com.ncmbreaker.netease.http.NeteaseClient;
 import com.ncmbreaker.netease.music.MusicModels.*;
 import com.ncmbreaker.audio.TrackMetadata;
+import com.ncmbreaker.audio.NeteaseInfo;
 import com.ncmbreaker.audio.Lyrics;
 import java.io.IOException;
 import java.net.URI;
@@ -445,6 +446,6 @@ public final class MusicService {
         var album = object(item, "al");
         return new Song(number(item, "id"), text(item, "name"), artists,
                 text(album, "name"), number(album, "id"), text(album, "picUrl"),
-                number(item, "dt"), (int) number(item, "no"), true);
+                number(item, "dt"), (int) number(item, "no"), true, NeteaseInfo.fromSong(item));
     }
 }
