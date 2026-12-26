@@ -28,12 +28,18 @@ public final class UpdateChecker {
     private record MetadataSource(String name, URI uri, String accept, Duration timeout) {
     }
 
-    private static final MetadataSource MIRROR = new MetadataSource("镜像",
-            URI.create("https://cdn.jsdmirror.com/gh/" + REPOSITORY + "@updates/latest.json"),
-            "application/json", Duration.ofSeconds(6));
-    private static final MetadataSource GITHUB = new MetadataSource("GitHub",
-            URI.create("https://api.github.com/repos/" + REPOSITORY + "/releases/latest"),
-            "application/vnd.github+json", Duration.ofSeconds(12));
+    private static final List<MetadataSource> SOURCES = List.of(
+            new MetadataSource("GitHub",
+                    URI.create("https://api.github.com/repos/" + REPOSITORY + "/releases/latest"),
+                    "application/vnd.github+json", Duration.ofSeconds(12)),
+            mirror("cdn.jsdmirror.cn"),
+            mirror("cdn.jsdmirror.com")
+    );
+
+    private static MetadataSource mirror(String host) {
+        return new MetadataSource(host, URI.create("https://" + host + "/gh/" + REPOSITORY + "@updates/latest.json"),
+                "application/json", Duration.ofSeconds(6));
+    }
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(6))
@@ -46,17 +52,13 @@ public final class UpdateChecker {
     private UpdateChecker() {
     }
 
-    public static ReleaseInfo checkLatest() throws IOException, InterruptedException {
-        return check(List.of(GITHUB, MIRROR));
-    }
-
     public static ReleaseInfo checkAutomatically() throws IOException, InterruptedException {
-        return check(List.of(MIRROR, GITHUB));
+        return checkLatest();
     }
 
-    private static ReleaseInfo check(List<MetadataSource> sources) throws IOException, InterruptedException {
-        var failures = new ArrayList<String>(sources.size());
-        for (var source : sources) {
+    public static ReleaseInfo checkLatest() throws IOException, InterruptedException {
+        var failures = new ArrayList<String>(SOURCES.size());
+        for (var source : SOURCES) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException();
             }

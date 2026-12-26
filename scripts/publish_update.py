@@ -91,23 +91,20 @@ def main() -> None:
     if not cache_key:
         print("::notice::JSDMIRROR_API_KEY is not configured; CDN cache expiry controls manifest freshness.")
         return
-    purge = Request(
-        "https://cache.jsdmirror.com/api/v1/purge",
-        data=json.dumps(
-            {
-                "url": f"https://cdn.jsdmirror.com/gh/{repository}@updates/latest.json",
-                "method": "invalidate",
-            }
-        ).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-API-Key": cache_key},
-    )
-    try:
-        with urlopen(purge, timeout=30) as response:
-            result = json.load(response)
-        if not result.get("success"):
-            print("::warning::JSDMirror did not accept the cache refresh request.")
-    except (URLError, OSError, ValueError):
-        print("::warning::JSDMirror cache refresh failed; the manifest remains published.")
+    for host in ("cdn.jsdmirror.cn", "cdn.jsdmirror.com"):
+        url = f"https://{host}/gh/{repository}@updates/latest.json"
+        purge = Request(
+            "https://cache.jsdmirror.com/api/v1/purge",
+            data=json.dumps({"url": url, "method": "invalidate"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-API-Key": cache_key},
+        )
+        try:
+            with urlopen(purge, timeout=30) as response:
+                result = json.load(response)
+            if not isinstance(result, dict) or not result.get("success"):
+                print(f"::warning::JSDMirror did not accept the cache refresh request for {host}.")
+        except (URLError, OSError, ValueError):
+            print(f"::warning::JSDMirror cache refresh failed for {host}; the manifest remains published.")
 
 
 if __name__ == "__main__":
